@@ -67,6 +67,8 @@ class VoicePipeline {
   private finishing: boolean = false;
   // 防止看门狗/引擎关闭回调并发重开麦克风
   private restarting: boolean = false;
+  // 正在启动识别会话：串行保护，避免看门狗与正常重启并发调用 asr.start 撞出 busy
+  private startingListen: boolean = false;
   private restartBurst: number = 0;
   private lastRestartAt: number = 0;
   // 最近一次开麦时间：看门狗据此判断「刚开麦还没起来」和「开麦后一直没运行」
@@ -1141,6 +1143,19 @@ class VoicePipeline {
   }
 
   async startListening(card: boolean = false, preserve: boolean = false): Promise<void> {
+    if (this.startingListen) {
+      this.log('asr.start.skip', 'start already in flight');
+      return;
+    }
+    this.startingListen = true;
+    try {
+      await this.startListeningInner(card, preserve);
+    } finally {
+      this.startingListen = false;
+    }
+  }
+
+  private async startListeningInner(card: boolean = false, preserve: boolean = false): Promise<void> {
     if (!this.ctx || !this.asr) {
       return;
     }
@@ -1259,6 +1274,14 @@ class VoicePipeline {
         },
         () => {
           this.onAsrClosed();
+        },
+        () => {
+          // 声纹拒绝/丢弃本轮 final：清掉累计状态和静音计时基线，避免空文本 send 循环
+          this.heardAnything = false;
+          this.uttText = '';
+          this.lastVoiceAt = Date.now();
+          AppStorage.setOrCreate<string>('voicePartial', '');
+          this.pushCard();
         }
       );
       // 单轮模式不再做 20 秒强制收音：长句/测试文本可以一直说，
@@ -1327,11 +1350,21 @@ class VoicePipeline {
     this.log('asr.watchdog', `${reason} try=${this.recoverAttempt} recycle=${recycle} delay=${delay}`);
     this.audioRecovering = true;
     const go = (): void => {
+      if (this.state() !== STATE_LISTENING || this.finishing || this.restarting || this.startingListen) {
+        this.log('asr.watchdog.skip', `state=${this.state()} restarting=${this.restarting}`);
+        this.audioRecovering = false;
+        return;
+      }
       if (recycle && this.asr) {
         this.asr.recycleEngine();
       }
       const rebuild = this.asr ? this.asr.rebuildCaptureKeepAlive() : Promise.resolve();
       rebuild.then(() => {
+        // 重建期间状态可能已经进入思考/播报或已有新会话：不要再补启动，避免并发撞 busy
+        if (this.state() !== STATE_LISTENING || this.finishing || this.restarting || this.startingListen) {
+          this.log('asr.watchdog.skip', `state=${this.state()} restarting=${this.restarting}`);
+          return;
+        }
         return this.startListening(this.cardMode, true);
       }).then(() => {
         this.audioRecovering = false;
@@ -1359,7 +1392,8 @@ class VoicePipeline {
       if (this.asr && !this.audioRecovering && !this.restarting) {
         // 只有这三类「假在听」才恢复：不是判断用户有没有说话（安静时音频帧照样在流）
         const noFrames: boolean = this.asr.lastDataAge() > 3000;
-        const engineStuck: boolean = this.asr.isRunning() && !this.asr.engineReady() && this.asr.startAgeMs() > 4000;
+        const engineStuck: boolean = this.asr.isRunning() && !this.asr.engineReady() &&
+          this.asr.startAgeMs() > 4000 && this.asr.lastResultAge() > 4000;
         const sessionDead: boolean = continuous && !this.asr.isRunning() &&
           Date.now() - this.lastListenAt > 3000;
         if (noFrames || engineStuck || sessionDead) {
@@ -1447,6 +1481,24 @@ class VoicePipeline {
       return;
     }
     this.bargeSeeded = false;
+    if (meaningful.length === 0) {
+      // 没有有效文本（声纹丢弃/只有标点/空收尾）：清掉"听到过"状态，
+      // 不要先切 thinking 再重启，否则会在 thinking/listening 间空转
+      this.finishing = false;
+      this.heardAnything = false;
+      this.uttText = '';
+      AppStorage.setOrCreate<string>('voicePartial', '');
+      this.pushCard();
+      if (this.asr) {
+        this.asr.abort();
+      }
+      if (this.isContinuous()) {
+        this.restartSession('empty');
+      } else {
+        this.setState(STATE_IDLE);
+      }
+      return;
+    }
     // 先给界面立即反馈，不等引擎收尾
     this.setState(hasText ? STATE_THINKING : STATE_IDLE);
     this.finishing = true;
@@ -1456,16 +1508,6 @@ class VoicePipeline {
     }
     this.uttText = '';
     AppStorage.setOrCreate<string>('voicePartial', '');
-    if (meaningful.length === 0) {
-      this.finishing = false;
-      // 只有标点/空白：连续模式继续听，单轮模式回待机
-      if (this.isContinuous()) {
-        this.restartSession('empty');
-      } else {
-        this.setState(STATE_IDLE);
-      }
-      return;
-    }
     await this.onFinal(text);
     // 兜底：引擎没回调 final 时别一直卡在思考态。
     // 只在本轮请求确实已经结束（没有进行中的流）时才回落，否则会把正在流式输出的状态误改回待机
@@ -1888,6 +1930,69 @@ class VoicePipeline {
     this.scheduleRestart();
   }
 
+  private looseText(s: string): string {
+    return (s || '').replace(/[\s，。！？、,.!?：:；;\-（）()“”"']/g, '').toLowerCase();
+  }
+
+  // 从云端累计 partial（TTS 回声 + 用户新说的话）里切掉回声前缀，只保留用户说的话。
+  // 做法：把识别文本与 TTS 实际播过的文本做前缀对齐，回声部分每加一个字编辑距离基本不涨，
+  // 用户新说的话开始后每个字都涨 1；从后往前找到抬高编辑距离的后缀起点即为用户话的开头。
+  // 这样不管用户只说 1 个字还是 20 个字，都不会截断，也不会把前面的 TTS 带进来。
+  private stripEchoPrefix(raw: string): string {
+    const trimmed: string = (raw || '').trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    const spoken: string = this.looseText(this.tts ? this.tts.recentText() : '');
+    if (spoken.length === 0) {
+      return trimmed;
+    }
+    const chars: string[] = [];
+    const pos: number[] = [];
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch: string = trimmed.charAt(i);
+      if (this.looseText(ch).length > 0) {
+        chars.push(ch.toLowerCase());
+        pos.push(i);
+      }
+    }
+    const n: number = chars.length;
+    const m: number = Math.min(spoken.length, 600);
+    if (n < 2 || m < 2) {
+      return trimmed;
+    }
+    let prev: number[] = [];
+    for (let j = 0; j <= m; j++) {
+      prev.push(j);
+    }
+    const costs: number[] = [0];
+    for (let i = 1; i <= n; i++) {
+      const cur: number[] = [i];
+      let best: number = i;
+      for (let j = 1; j <= m; j++) {
+        const cost: number = chars[i - 1] === spoken.charAt(j - 1) ? 0 : 1;
+        const v: number = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+        cur.push(v);
+        if (v < best) {
+          best = v;
+        }
+      }
+      prev = cur;
+      costs.push(best);
+    }
+    // 从尾部找连续「每字都让编辑距离 +1」的后缀：那就是用户新说的话
+    let boundary: number = n;
+    while (boundary > 0 && costs[boundary] - costs[boundary - 1] >= 1) {
+      boundary--;
+    }
+    if (boundary <= 0 || boundary >= n) {
+      return trimmed;
+    }
+    // 至少有一个回声字符才算有前缀可切；避免用户短句恰好和回声对齐时把整句误切
+    const rest: string = trimmed.slice(pos[boundary]).trim();
+    return rest.length > 0 ? rest : trimmed;
+  }
+
   // 当前这句话的完整文字 = 已确认片段 + 正在识别的中间结果
   private currentUtterance(): string {
     const partial: string = (AppStorage.get<string>('voicePartial') ?? '').trim();
@@ -1897,6 +2002,13 @@ class VoicePipeline {
     }
     if (partial.length === 0) {
       return acc;
+    }
+    // 打断时预置的文本可能和主识别刚收到的开头重叠，去掉重叠部分避免重复
+    const maxOverlap: number = Math.min(acc.length, partial.length);
+    for (let n = maxOverlap; n >= 2; n--) {
+      if (acc.endsWith(partial.slice(0, n))) {
+        return `${acc}${partial.slice(n)}`;
+      }
     }
     return `${acc}${partial}`;
   }
@@ -1935,6 +2047,13 @@ class VoicePipeline {
     }
     this.restarting = true;
     const go = (): void => {
+      const st: string = this.state();
+      if (this.finishing || st === STATE_THINKING || st === STATE_SPEAKING) {
+        // 延迟重开的定时器不能把已进入思考/播报的状态重新拉回 listening，也不能打断回复流
+        this.log('asr.restart.skip', `reason=${reason} state=${st}`);
+        this.restarting = false;
+        return;
+      }
       this.startListening(this.cardMode, true).then(() => {
         this.restarting = false;
       }).catch((e: Error) => {
@@ -2438,6 +2557,10 @@ class VoicePipeline {
     if (this.bargeActive || !this.asr) {
       return;
     }
+    // 文字模式不播报、不自动续听：不能起 barge，否则识别到残留/环境音会切回 listening 并取消回复流
+    if (this.textMode) {
+      return;
+    }
     // 只有思考/播报阶段才需要 barge；聆听阶段起 barge 会顶掉主识别，
     // 表现为「正在听但后面说话没反应」
     const st0: string = this.state();
@@ -2625,7 +2748,7 @@ class VoicePipeline {
   private hasStopWord(text: string): boolean {
     const t: string = (text || '').replace(/[\s，。！？、,.!?：:；;\-]/g, '');
     // 单独一个「停」也算叫停；「停车」这类词不会被单字规则误伤
-    return /(停下|停止|别说了|不要说了|别说|不要念|闭嘴|暂停|等一下|等下|等等|先停|停一下|别念了|打住)/.test(t) ||
+    return /(停下|停止|别说了|不要说了|别说|不要念|闭嘴|暂停|等一下|等下|等等|先停|停一下|别念了|打住|取消|算了|不用了|不要了|不用说了|先别说|别播了|不要播了|停止播报)/.test(t) ||
       t === '停';
   }
 
@@ -2641,14 +2764,15 @@ class VoicePipeline {
       return;
     }
     const said: string = (text || '').replace(/[\s，。！？、,.!?：:；;\-]/g, '').toLowerCase();
-    if (said.length < 2) {
+    if (said.length === 0) {
       return;
     }
     this.bargeLastPartial = said;
     const stopHit: boolean = this.hasStopWord(said) || this.isAckOnly(said);
     if (stopHit) {
-      // 叫停词也可能是 TTS 自己念出来的，先过滤回声（AEC 不可靠）
-      if (this.isTtsEchoNow(text)) {
+      // 叫停词也可能是 TTS 自己念出来的：只看最新尾巴是否仍是回声，
+      // 不能用整段（云端流式会累计前面的 TTS 内容，整段必判回声，导致叫停被吞）
+      if (this.looksLikeTailEcho(text)) {
         return;
       }
       this.bargeStopWord = true;
@@ -2696,9 +2820,10 @@ class VoicePipeline {
     this.bargeTriggers++;
     this.bargeSeeded = true;
     this.bargeTriggered = true;
-    // 用刚识别到的尾巴给主识别打个底，避免切换的 100 多毫秒丢掉开头
+    // 保留完整的用户插话文本（不能只留最后几个字，否则无缝打断说的话会被截断）；
+    // 如果云端累计文本前面混了上一段 TTS 回声，按句末标点剥掉回声前缀。
     const raw: string = (text || '').trim();
-    this.uttText = raw.length > 6 ? raw.slice(-6) : raw;
+    this.uttText = this.stripEchoPrefix(raw);
     // 这句话已经有内容了：静音计时到点要整体提交，不能当成「还没开口」
     this.heardAnything = true;
     this.lastVoiceAt = Date.now();
@@ -2727,8 +2852,8 @@ class VoicePipeline {
   // 长度用原始字数判断：normText 会把「二十一」压成一个 #，短句会被误判成长度不够。
   private looksLikeTailEcho(text: string): boolean {
     const loose: string = (text || '').replace(/[\s，。！？、,.!?：:；;\-（）()“”"']/g, '').toLowerCase();
-    if (loose.length < 4) {
-      return false;
+    if (loose.length === 0) {
+      return true;
     }
     const tailLoose: string = loose.slice(-5);
     const tail: string = this.normText(tailLoose);
@@ -2737,23 +2862,24 @@ class VoicePipeline {
     }
     const cur: string = this.normText(this.tts ? this.tts.currentText() : '');
     const recent: string = this.normText(this.tts ? this.tts.recentText() : '');
-    const all: string = this.normText(this.replyText);
     let best: number = 0;
     if (cur.length >= 2) {
       best = Math.max(best, this.bestMatchAnywhere(tail, cur));
     }
     if (recent.length >= 2) {
-      best = Math.max(best, this.bestMatchAnywhere(tail, recent));
-    }
-    if (all.length >= 2) {
-      best = Math.max(best, this.bestMatchAnywhere(tail, all));
+      // 只和「刚播出的这一小段」比：云端 partial 是累计文本，尾巴对应的永远是最近在播的内容；
+      // 不能拿整段 replyText 全量匹配，否则用户新指令很容易碰巧命中回复里某处被误判回声
+      const recentTail: string = recent.length > 120 ? recent.slice(-120) : recent;
+      best = Math.max(best, this.bestMatchAnywhere(tail, recentTail));
     }
     return best >= 0.5;
   }
 
   private bestMatchAnywhere(probe: string, target: string): number {
     let best: number = 0;
-    const maxStart: number = Math.min(Math.max(0, target.length - 1), 60);
+    // 云端流式 partial 是整个回复的累计文本，尾巴可能落在任意位置；必须扫描完整 target，
+    // 不能只看前 60 字，否则长回复后半段会被误判成用户插话
+    const maxStart: number = Math.max(0, target.length - 1);
     for (let s = 0; s <= maxStart; s++) {
       const sim: number = this.bestWindowSim(probe, target, s);
       if (sim > best) {
@@ -2784,7 +2910,7 @@ class VoicePipeline {
         this.resumeAfterBarge();
         return;
       }
-      if (this.isTtsEchoNow(t)) {
+      if (this.looksLikeTailEcho(t)) {
         this.log('barge.echo.final', t);
         this.resumeAfterBarge();
         return;
@@ -2798,7 +2924,7 @@ class VoicePipeline {
       return;
     }
     // 永远按文本过滤 TTS 回声：AEC 在手机外放/耳机下都不一定干净
-    if (this.isTtsEchoNow(t)) {
+    if (this.isTtsEchoNow(t) || this.looksLikeTailEcho(t)) {
       this.log('barge.echo.final', t);
       this.startBargeListening();
       return;

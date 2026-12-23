@@ -168,7 +168,8 @@ export class TtsService {
     const item = this.queue.shift() as SpeechItem;
     this.busy = true;
     this.current = item.text;
-    this.recent = (this.recent + ' ' + item.text).slice(-300);
+    // 回声比对/剥离需要覆盖整段回复，窗口太小会导致长回复后半段回声漏判
+    this.recent = (this.recent + ' ' + item.text).slice(-1200);
     this.background = item.background;
     this.seq += 1;
     const requestId = `r${Date.now()}${this.seq}`;

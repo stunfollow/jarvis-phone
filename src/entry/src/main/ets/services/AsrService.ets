@@ -38,6 +38,8 @@ export class AsrService {
   private cloudBuf: Uint8Array = new Uint8Array(0);
   // 云端连续失败时，冷却期内直接用本地，避免每轮都卡在连接上
   private cloudBrokenUntil: number = 0;
+  // 云端会话代际：stop/abort/重建后旧 WebSocket 的迟到回调一律忽略，避免污染新会话
+  private cloudGen: number = 0;
   private dataAt: number = Date.now();
   // 本轮识别什么时候开始、写音频失败了几次：
   // 引擎 startListening 后迟迟不 onStart（或 writeAudio 连续失败）说明这一会话已经废了，
@@ -73,6 +75,8 @@ export class AsrService {
   // 引擎自己结束了一轮（长时间静音 VAD 收尾、或出错），且没有识别出文字：
   // 上层据此重新开麦，否则界面还显示「正在听」但引擎已经停了，说话没反应
   private onClosed: () => void = () => {};
+  // final 被声纹门控丢弃时通知上层清理本轮累计状态，避免静音看门狗拿空文本空转
+  private onRejected: () => void = () => {};
 
   constructor(log: LogFn) {
     this.log = log;
@@ -307,6 +311,10 @@ export class AsrService {
         // 音频喂完后引擎自己停了再喂会报 1002200010；已有识别结果就照常交付
         this.emitFinal(this.lastText);
         this.closeSession();
+        // 1002200006 busy：说明并发/残留会话占着引擎，必须销毁重建，否则后续一直 busy
+        if (errorCode === 1002200006) {
+          this.recycleEngine();
+        }
       }
     });
   }
@@ -336,6 +344,7 @@ export class AsrService {
       return;
     }
     const seq: number = this.vpSeq;
+    const rejected: () => void = this.onRejected;
     const samples: Float32Array = this.extractVpSamples();
     this.vpLen = 0;
     if (samples.length < 8000) {
@@ -363,6 +372,12 @@ export class AsrService {
         try {
           promptAction.showToast({ message: '声纹不匹配，已忽略', duration: 2000 });
         } catch (e) {}
+        // 通知上层清掉本轮累计的识别状态，避免静音看门狗把空文本当正式输入反复发送
+        try {
+          rejected();
+        } catch (e) {
+          this.log('asr.warn', `onRejected: ${(e as Error).message}`);
+        }
         // 被声纹拒掉也要收尾会话，否则手表外部会话一直停在「正在听」
         this.sessionDone = true;
         this.closedAt = Date.now();
@@ -871,7 +886,7 @@ export class AsrService {
   }
 
   async start(onPartial: (text: string) => void, onFinal: (text: string) => void,
-    onClosed?: () => void): Promise<void> {
+    onClosed?: () => void, onRejected?: () => void): Promise<void> {
     if (this.running) {
       return;
     }
@@ -888,6 +903,7 @@ export class AsrService {
     this.onPartial = onPartial;
     this.onFinal = onFinal;
     this.onClosed = onClosed ? onClosed : () => {};
+    this.onRejected = onRejected ? onRejected : () => {};
     this.carry = new Uint8Array(0);
     this.cloudBuf = new Uint8Array(0);
     this.vpLen = 0;
@@ -896,6 +912,9 @@ export class AsrService {
     this.sessionDone = false;
     const cloud: boolean = this.useCloud();
     if (!cloud) {
+      // 云端冷却/不可用时本轮实际走本地引擎，必须把 asrEngine 置回 local：
+      // 否则 engineReady() 永远返回 false，看门狗会误判卡死并并发启动出 busy。
+      this.asrEngine = 'local';
       await this.ensureEngine();
     }
     await this.ensureCapture();
@@ -913,6 +932,7 @@ export class AsrService {
         this.log('asr.cloud.fallback', (e as Error).message);
         this.cloudBrokenUntil = Date.now() + 60000;
         this.notifyFallback('云端连接失败，已切本地识别');
+        this.cloudGen++;
         this.cloud = null;
         this.asrEngine = 'local';
         this.running = true;
@@ -943,9 +963,10 @@ export class AsrService {
     if (!p) {
       throw new Error('未选择云端供应商');
     }
+    const gen: number = ++this.cloudGen;
     const client: AsrCloudClient = new AsrCloudClient(p, {
       onPartial: (text: string) => {
-        if (!this.running || this.asrEngine !== 'cloud') {
+        if (gen !== this.cloudGen || !this.running || this.asrEngine !== 'cloud') {
           return;
         }
         this.lastResultAt = Date.now();
@@ -953,24 +974,32 @@ export class AsrService {
         this.onPartial(text);
       },
       onFinal: (text: string) => {
-        // stop() 会先把 running 置 false 再等云端定稿，这里不能按 running 过滤，
-        // 否则最后一句会被丢掉；只按后端和 finalEmitted 去重。
-        if (this.asrEngine !== 'cloud') {
+        if (gen !== this.cloudGen || this.asrEngine !== 'cloud') {
           return;
         }
         this.lastResultAt = Date.now();
         this.emitFinal(text);
       },
       onError: (msg: string) => {
+        if (gen !== this.cloudGen) {
+          return;
+        }
         this.onCloudError(msg);
       },
       onReady: () => {
+        if (gen !== this.cloudGen) {
+          return;
+        }
         this.ready = true;
         this.startedAt = Date.now();
         this.log('asr.cloud.ready', `${p.kind} ${p.model}`);
       }
     }, this.log);
+    const old: AsrCloudClient | null = this.cloud;
     this.cloud = client;
+    if (old) {
+      try { old.abort(); } catch (e) {}
+    }
     await client.connect();
     this.ready = client.isReady();
   }
@@ -994,6 +1023,7 @@ export class AsrService {
     this.notifyFallback('云端识别异常，已切本地');
     this.asrEngine = 'local';
     this.ready = false;
+    this.cloudGen++;
     this.cloud = null;
     // 连接阶段失败交给 start() 的 catch 做同轮回退；已经跑起来再失败才通知上层重开
     if (wasReady) {
@@ -1012,6 +1042,7 @@ export class AsrService {
     this.lastText = '';
     this.startedAt = 0;
     this.extRunning = false;
+    this.cloudGen++;
     if (this.cloud) {
       this.cloud.abort();
       this.cloud = null;
@@ -1315,10 +1346,22 @@ export class AsrService {
   }
 
   async stop(): Promise<void> {
-    if (this.asrEngine === 'cloud' && this.cloud) {
+    if (this.cloud) {
       const wasCloud: boolean = this.running;
       this.running = false;
       this.closedAt = Date.now();
+      this.cloudGen++;
+      const c: AsrCloudClient | null = this.cloud;
+      this.cloud = null;
+      if (c) {
+        try {
+          c.abort();
+        } catch (e) {
+          this.log('asr.cloud.finish', (e as Error).message);
+        }
+      }
+      this.cloudBuf = new Uint8Array(0);
+      this.ready = false;
       if (this.capturer && !this.keepAlive) {
         try {
           await this.capturer.stop();
@@ -1333,16 +1376,8 @@ export class AsrService {
         this.capturer = null;
       }
       if (wasCloud) {
-        try {
-          await this.cloud.finish();
-        } catch (e) {
-          this.log('asr.cloud.finish', (e as Error).message);
-        }
+        this.log('asr.stop', '云端已停止');
       }
-      this.cloud = null;
-      this.cloudBuf = new Uint8Array(0);
-      this.ready = false;
-      this.log('asr.stop', '云端已停止');
       return;
     }
     const wasRunning: boolean = this.running;
