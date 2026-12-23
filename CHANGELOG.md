@@ -4,41 +4,41 @@
 
 ### Fixed
 
-- 本地 Agent 模型请求遇网络抖动自动重试：建连失败/连接重置/不可达/DNS 瞬时错误及 HTTP 502/503/504 时等待 3 秒重试，最多 2 次；状态栏显示重试进度。建连超时 10 秒，模型读超时 120 秒不重试，4xx 等确定性错误不重试
-- 本地 Agent 未选中时工作绿点不显示：状态轮询不再跳过 token 为空的本地 Hub
-- 移除「思考中」时底部「连按两次停止」文字提示（双击 ESC 停止手势保留）
+- Automatic retry for local Agent model requests when encountering network jitter: on connection failure / connection reset / unreachable / transient DNS errors and HTTP 502/503/504, wait 3 seconds and retry, up to 2 times; the status bar shows retry progress. Connection timeout is 10 seconds, model read timeout is 120 seconds with no retry, and deterministic errors such as 4xx are not retried
+- Working green dot not shown when local Agent is not selected: status polling no longer skips local Hub with an empty token
+- Removed the bottom "press twice to stop" text hint while "thinking" (the double-ESC stop gesture is retained)
 
 ## [2.10.4] - 2026-12-20
 
 ### Fixed
 
-- 模型请求超时提示改为「模型服务无响应（请求超时），请检查 Provider 地址、模型名与网络」，超时从 180s 调整为 120s
-- 本地 Agent 聊天失败/超时在聊天页直接显示失败提示与「重试」按钮；SSE `error` 事件后不再误触发 `onDone`
-- 文档补充：Provider 模型名需填写模型服务实际返回的模型 ID，错误名称会导致请求无响应
+- Model request timeout prompt changed to "Model service not responding (request timeout), please check the Provider address, model name and network"; timeout adjusted from 180s to 120s
+- Local Agent chat failures/timeouts now show the failure prompt and a "Retry" button directly on the chat page; `onDone` is no longer falsely triggered after an SSE `error` event
+- Documentation addition: the Provider model name must be the model ID actually returned by the model service; a wrong name causes requests to time out
 
 ## [2.10.3] - 2026-12-20
 
 ### Changed
 
-- Provider 默认思考强度改为 high：新建模型/Agent 不再回落到 medium；升级时自动迁移旧配置中的 medium → high
-- 声纹门控与语音唤醒默认启用，老版本设置一次性迁移为开启（之后可在设置页关闭）；默认唤醒词 `jarvis同学`
+- Provider default thinking effort changed to high: newly created models/Agents no longer fall back to medium; old configurations are automatically migrated from medium → high on upgrade
+- Voiceprint gating and voice wake enabled by default; old-version settings are migrated once to enabled (can be turned off later on the settings page); default wake word `jarvis同学`
 
 ## [2.10.2] - 2026-12-17
 
 ### Fixed
 
-- 车内首句后语音与唤醒失效：修复音频源重建/麦克风档位切换后常驻采集标记被清零的问题，正式识别开始后 `keepAlive` 始终为 true，避免本轮 `stop()` 释放常驻麦克风
-- 精简车机语音恢复逻辑，统一为单一存活看门狗
+- Voice and wake failure after the first sentence in the car: fixed the issue where the persistent capture flag was cleared after audio source rebuild / microphone profile switch; once formal recognition starts, `keepAlive` is always true, preventing this round's `stop()` from releasing the persistent microphone
+- Simplified the in-car voice recovery logic into a single liveness watchdog
 
 ## [2.10.0] - 2026-12-15
 
 ### Added
 
-- 语音唤醒接入主流程：设置 → Voice 新增「语音唤醒」开关与唤醒词编辑，待机时复用常驻采集帧本地检测，命中后自动进入聆听/对话
-- 声纹门控与唤醒词支持中英文混合（内置音素词典）
+- Voice wake integrated into the main flow: Settings → Voice adds a "Voice Wake" switch and wake word editing; in standby it reuses persistently captured frames for local detection, and automatically enters listening/conversation on a hit
+- Voiceprint gating and wake word support mixed Chinese and English (built-in phoneme dictionary)
 
 ## [2.9.5] - 2026-12-12
 
 ### Fixed
 
-- Agent 芯片工作状态指示：顶部芯片渲染 key 纳入 working/done/online/blink 状态，未选中 Agent 工作时也会即时刷新
+- Agent chip working status indicator: the top chip render key now includes working/done/online/blink states, so unselected Agents also refresh immediately when working

@@ -1,240 +1,240 @@
-# 功能说明
+# Feature Description
 
-本文按使用门槛把 jarvis-phone 的功能分为三类：
+This document divides jarvis-phone features into three categories by barrier to use:
 
-| 分类 | 含义 | 是否必需外部组件 |
+| Category | Meaning | Required external components |
 |---|---|---|
-| 基础功能 | 只装手机 App，在手机上即可使用的本地 Agent 与系统能力 | 只需一个可用的 OpenAI 兼容模型接口（本地或云端均可） |
-| 拓展功能 | 连接自己的电脑、其他电脑或服务器上的 Agent / 服务 | 需要部署或已有兼容的 Hub 网关 / 远程服务 |
-| 进阶功能 | 语音板块与手表板块 | 语音本地能力开箱可用；云端 ASR 与手表需要额外配置 |
+| Basic features | Local Agent and system capabilities usable on the phone with only the phone App installed | Only a working OpenAI-compatible model interface (local or cloud) |
+| Extended features | Connect to the Agent / services on your own computer, other computers, or servers | Need to deploy or already have a compatible Hub gateway / remote service |
+| Advanced features | Voice section and watch section | Local voice capabilities work out of the box; cloud ASR and watch require extra configuration |
 
 ---
 
-## 一、基础功能（手机本地 Agent 即可使用）
+## I. Basic Features (usable with the phone's local Agent alone)
 
-对应代码模块：`src/entry`（主 App）、`src/agentcore`（本地 Agent 内核）、`src/sysbridge`（系统能力桥）。
+Corresponding code modules: `src/entry` (main App), `src/agentcore` (local Agent core), `src/sysbridge` (system capability bridge).
 
-### 1.1 本地 Agent 内核（agentcore）
+### 1.1 Local Agent Core (agentcore)
 
-App 内嵌 Node 运行时（`@fellow99/node-bridge` + `node-runtime`），在应用沙箱内运行 `bootstrap.js`，对 App 暴露本机 HTTP API（默认 `127.0.0.1:15578`，启动时生成随机 token 鉴权）：
+The App embeds a Node runtime (`@fellow99/node-bridge` + `node-runtime`), runs `bootstrap.js` in the app sandbox, and exposes a local HTTP API to the App (default `127.0.0.1:15578`, random token generated at startup for authentication):
 
-- **多 Provider**：任意 OpenAI 兼容的 `/v1/chat/completions` 接口；在 App 的 Provider 设置页配置名称、Base URL、API Key、模型列表、默认模型、上下文窗口和每个模型的思考强度（`low / medium / high / xhigh / max`）。
-- **多 Agent**：每个 Agent 有独立工作目录、系统提示、模型/Provider、思考强度和工具开关；默认内置一个本地 Agent（`fan`）。
-- **会话管理**：创建/切换/重命名/删除会话，按 Agent 隔离上下文；消息与工具调用记录持久化到沙箱。
-- **流式对话**：SSE 输出 `delta / tool / status / done / error`；支持工具调用循环（默认最多 24 步）。
-- **上下文管理**：按 token 压力自动压缩、上下文溢出重试、`/compact` 手动压缩、工具结果截断与重复调用守卫。
-- **稳定性**：模型请求超时 120 秒、建连超时 10 秒；网络抖动类错误（建连失败、连接重置、不可达、DNS 瞬时错误、HTTP 502/503/504）自动等待 3 秒重试，最多 2 次，并把重试状态推给 UI；4xx 等确定性错误不重试。
-- **运行状态**：本地 Hub 暴露每个 Agent 的 `working` 状态，供顶部 Agent 芯片显示绿点/橙点。
+- **Multiple Providers**: any OpenAI-compatible `/v1/chat/completions` interface; configure name, Base URL, API Key, model list, default model, context window, and per-model thinking effort (`low / medium / high / xhigh / max`) on the App's Provider settings page.
+- **Multiple Agents**: each Agent has its own working directory, system prompt, model/Provider, thinking effort, and tool switches; one local Agent (`fan`) is built in by default.
+- **Session management**: create/switch/rename/delete sessions, with context isolated per Agent; messages and tool call records are persisted to the sandbox.
+- **Streaming chat**: SSE outputs `delta / tool / status / done / error`; supports a tool call loop (default max 24 steps).
+- **Context management**: auto compaction under token pressure, context overflow retry, `/compact` manual compaction, tool result truncation, and repeated call guard.
+- **Stability**: model request timeout 120 seconds, connection timeout 10 seconds; network jitter errors (connection failure, connection reset, unreachable, transient DNS errors, HTTP 502/503/504) automatically wait 3 seconds and retry, up to 2 times, and push retry status to the UI; deterministic errors such as 4xx are not retried.
+- **Running status**: the local Hub exposes each Agent's `working` status for the top Agent chip to display a green/orange dot.
 
-内置工具（按功能开关 `features` 控制，可在设置里逐项关闭）：
+Built-in tools (controlled by feature switches `features`, can be turned off individually in settings):
 
-| 类别 | 工具 | 说明 |
+| Category | Tools | Description |
 |---|---|---|
-| 工作区文件 | `list_files`、`read_file`、`write_file` | 读写 Agent 工作目录与下载目录 |
-| 记忆与技能 | `remember`、`list_skills`、`use_skill` / `skill` | 本地记忆、技能包加载（`SKILL.md` + 工具定义） |
-| 基础能力 | `get_time`、`web_search`、`web_fetch` | 当前时间、搜索（Bing / 可选 Tavily）、抓取公网 HTTPS 网页 |
-| 手机动作 | `phone_action` | 白名单动作：剪贴板、通知、音量、手电筒、Toast、打开应用/链接、拨号、短信、闹钟、导航、搜索；切前台动作需确认 |
-| 位置与多模态 | `location`、`camera_look`、`photo_look`、`image_look` | 定位、调用系统相机/选图、图片理解或 OCR |
-| 文档与文件 | `document_read`、`document_pick`、`document_save`、`screen_capture`、`send_file`、`share_inbox` | 读取文档、选取/保存文件、截屏、分享文件与收件箱 |
-| 脚本与 HTTP | `run_script`、`http_request` | 在沙箱内运行脚本工具、受控 HTTP 请求（仅 HTTPS 公网，禁内网/元数据） |
-| 系统能力桥 | `sys_status`、`sys_files`、`sys_photos`、`sys_screen`、`sys_apps`、`sys_process`、`sys_logs` | 通过 `sysbridge` 访问系统能力，未开启时明确报“未开启” |
-| 无障碍 | `phone_screen`、`phone_click` | 读屏文字/DOM dump 与代点（需用户在系统里开启屏幕助手） |
-| 外部集成 | `feishu_api`、`calendar`、`calendar_delete`、`todo`、`vault_*`、`tasks_*`、`ssh_exec` | 默认存在但需各自配置后才可用，见「拓展功能」 |
+| Workspace files | `list_files`, `read_file`, `write_file` | Read/write the Agent working directory and download directory |
+| Memory and skills | `remember`, `list_skills`, `use_skill` / `skill` | Local memory, skill pack loading (`SKILL.md` + tool definitions) |
+| Basic capabilities | `get_time`, `web_search`, `web_fetch` | Current time, search (Bing / optional Tavily), fetching public HTTPS web pages |
+| Phone actions | `phone_action` | Allowlisted actions: clipboard, notification, volume, flashlight, Toast, open app/link, dial, SMS, alarm, navigate, search; foreground-switching actions require confirmation |
+| Location and multimodal | `location`, `camera_look`, `photo_look`, `image_look` | Location, system camera/photo picker, image understanding or OCR |
+| Documents and files | `document_read`, `document_pick`, `document_save`, `screen_capture`, `send_file`, `share_inbox` | Read documents, pick/save files, screenshot, share files and inbox |
+| Scripts and HTTP | `run_script`, `http_request` | Run script tools in the sandbox, controlled HTTP requests (public HTTPS only, intranet/metadata forbidden) |
+| System capability bridge | `sys_status`, `sys_files`, `sys_photos`, `sys_screen`, `sys_apps`, `sys_process`, `sys_logs` | Access system capabilities through `sysbridge`; reports "not enabled" clearly when disabled |
+| Accessibility | `phone_screen`, `phone_click` | Read screen text/DOM dump and tap on behalf (requires the user to enable the screen assistant in system settings) |
+| External integrations | `feishu_api`, `calendar`, `calendar_delete`, `todo`, `vault_*`, `tasks_*`, `ssh_exec` | Present by default but require individual configuration to be usable; see "Extended Features" |
 
-本地 Agent 的所有配置（`config.json`）、会话、工作区文件、API Key、访问 token 都只保存在应用沙箱 `/data/app/.../files/` 下，不进入代码仓库、不离开本机（除非模型请求本身发往你配置的 Provider）。
+All local Agent configuration (`config.json`), sessions, workspace files, API Keys, and access tokens are stored only under the app sandbox `/data/app/.../files/`; they do not enter the code repository and do not leave the device (unless the model request itself is sent to the Provider you configured).
 
-### 1.2 聊天页面
+### 1.2 Chat Page
 
-`src/entry/src/main/ets/pages/Chat.ets`：
+`src/entry/src/main/ets/pages/Chat.ets`:
 
-- 顶部 Agent 芯片：选择/切换当前 Agent、置顶常用 Agent、展示工作中闪烁绿点、跑完橙色提示点、离线红点；支持拖动排序。
-- 消息流：用户/助手气泡、Markdown 渲染、代码块、表格、工具调用记录（`tool` 元信息）、复制、长按操作。
-- 发送控制：发送/排队（当前回答未结束时消息自动排队，支持“提前发”）、停止（ESC / 双击手势）、错误提示与手动重试、失败自动对账/补发。
-- 历史会话：新建、切换、重命名、删除、恢复；保留当前 Agent 上次使用的会话与模式。
-- 文件：聊天页上传附件到 `inbox/<会话ID>/`，下载/查看 `outbox` 文件，支持文档与图片预览。
-- 命令：`/new`、`/resume`、`/rename`、`/compact`、`/model`、`/effort`、`/status`、`/help` 等。
-- 通知：回答完成或失败时发系统通知（含后台/前台判断）。
-- 后台保活：回答期间启用聊天后台任务，避免退到后台后连接断开。
-- 语音模式入口：文字模式下可切换语音输入/播报（详见「进阶功能 · 语音」）。
+- Top Agent chip: select/switch the current Agent, pin frequently used Agents, show a blinking green dot while working, an orange notification dot when finished, and a red offline dot; supports drag to reorder.
+- Message stream: user/assistant bubbles, Markdown rendering, code blocks, tables, tool call records (`tool` metadata), copy, long-press actions.
+- Send control: send/queue (messages are auto-queued while the current answer is not finished, with support for "send early"), stop (ESC / double-tap gesture), error prompt and manual retry, automatic reconciliation/resend on failure.
+- History sessions: new, switch, rename, delete, resume; retains the last used session and mode of the current Agent.
+- Files: the chat page uploads attachments to `inbox/<session ID>/`, downloads/views `outbox` files, and supports document and image preview.
+- Commands: `/new`, `/resume`, `/rename`, `/compact`, `/model`, `/effort`, `/status`, `/help`, etc.
+- Notifications: sends a system notification when an answer completes or fails (including foreground/background determination).
+- Background keep-alive: enables a chat background task while answering, avoiding connection drops after moving to the background.
+- Voice mode entry: in text mode you can switch voice input/playback (see "Advanced Features · Voice").
 
-### 1.3 终端 TUI 页面
+### 1.3 Terminal TUI Page
 
-`src/entry/src/main/ets/pages/Terminal.ets` + `resources/rawfile/term/`（xterm.js）：
+`src/entry/src/main/ets/pages/Terminal.ets` + `resources/rawfile/term/` (xterm.js):
 
-- 在 App 内打开终端视图，与聊天共用同一个会话（通过 Hub 的 `switch-runtime` 切换）。
-- 终端通过 WebSocket（`/agent/conversations/:id/terminal/ws`）连接，支持前后台重连与多 Hub 会话。
-- 是否需要终端取决于所连接的 Hub 是否实现了终端协议；本地 Agent 的终端能力以实际启动的 Hub 版本为准。
+- Opens a terminal view inside the App, sharing the same session as chat (switched via the Hub's `switch-runtime`).
+- The terminal connects via WebSocket (`/agent/conversations/:id/terminal/ws`), supporting foreground/background reconnect and multi-Hub sessions.
+- Whether the terminal is needed depends on whether the connected Hub implements the terminal protocol; the local Agent's terminal capability depends on the Hub version actually running.
 
-### 1.4 设置与配置页
+### 1.4 Settings and Configuration Pages
 
-`Settings.ets` / `AgentPanel.ets` / `VaultPanel.ets`：
+`Settings.ets` / `AgentPanel.ets` / `VaultPanel.ets`:
 
-- Hub 管理：添加/编辑/删除 Hub、切换当前 Hub、保存 token；内置本地 Hub（`http://127.0.0.1:15578`，免手工填 token）。
-- Provider / 模型管理：新增、编辑、删除 Provider；拉取模型列表、设置每个模型的默认思考强度、API Key 掩码显示。
-- Agent 管理：新增/编辑 Agent、选择 Provider 与模型、工作目录、能力开关、权限/审批档位。
-- 显示与权限：显示模式、审批模式、权限档位、思考强度、快捷指令（按 Agent 配置）、唤醒 Agent。
-- 语音/AI 配置：见语音章节；密钥类配置仅本地保存。
+- Hub management: add/edit/delete Hubs, switch the current Hub, save tokens; built-in local Hub (`http://127.0.0.1:15578`, no need to manually enter a token).
+- Provider / model management: add, edit, delete Providers; fetch the model list, set the default thinking effort per model, masked API Key display.
+- Agent management: add/edit Agents, select Provider and model, working directory, capability switches, permission/approval level.
+- Display and permissions: display mode, approval mode, permission level, thinking effort, quick commands (configured per Agent), wake Agent.
+- Voice/AI configuration: see the voice section; secret-type configuration is stored locally only.
 
-### 1.5 系统能力桥（sysbridge）
+### 1.5 System Capability Bridge (sysbridge)
 
-`src/sysbridge` + `src/sysbridge-common`：
+`src/sysbridge` + `src/sysbridge-common`:
 
-- 独立 HAR 模块，运行本机受限 HTTP 服务，对本地 Agent 提供屏幕、应用、文件、相册、进程、日志等系统能力；Agent 不直接接触系统凭据。
-- 连接方式通过本机 HDC / 设备桥建立，能力按开关逐项开启；接口使用每次生成的随机 token 鉴权（token 只在本地配置与 Node 环境变量中，不进入 prompt、不写日志）。
-- 主 App 侧 `SystemBridgeManager.ets` 负责服务生命周期与状态检查；设置页提供能力开关与审计记录。
-- 无障碍服务（`JarvisAccessibilityAbility.ets`）提供读屏与点击能力，需用户在系统设置中开启屏幕助手后生效。
+- Independent HAR module running a local restricted HTTP service that provides the local Agent with system capabilities such as screen, apps, files, gallery, processes, and logs; the Agent does not directly touch system credentials.
+- The connection is established via local HDC / device bridge, and capabilities are enabled item by item by switch; interfaces use a randomly generated per-start token for authentication (the token exists only in local configuration and Node environment variables, never enters prompts, and is never written to logs).
+- On the main App side, `SystemBridgeManager.ets` handles service lifecycle and status checks; the settings page provides capability switches and audit records.
+- The accessibility service (`JarvisAccessibilityAbility.ets`) provides screen reading and click capabilities, taking effect after the user enables the screen assistant in system settings.
 
-### 1.6 桌面卡片与快捷入口
+### 1.6 Desktop Card and Quick Entry
 
-- 桌面卡片（`VoiceCard` / `VoiceCardLarge`，`form_config.json`）：显示当前唤醒 Agent 与语音状态，冷启动/重装后按已保存的唤醒 Agent 恢复。
-- 快捷方式与通知入口（`shortcuts_config.json`）：从桌面快捷方式/Solid 通知直接进入对话或语音。
+- Desktop card (`VoiceCard` / `VoiceCardLarge`, `form_config.json`): shows the current wake Agent and voice status, and restores the saved wake Agent after cold start/reinstall.
+- Shortcuts and notification entry (`shortcuts_config.json`): enter conversation or voice directly from the desktop shortcut / Solid notification.
 
 ---
 
-## 二、拓展功能（连接电脑 / 其他电脑 / 服务器上的 Agent）
+## II. Extended Features (connecting to Agent on a computer / other computers / servers)
 
-对应代码模块：`src/entry/src/main/ets/services/HubClient.ets` + `model/AppSettings.ets` 的 Hub 配置 + `Chat.ets` 的云端会话流程。这个模块与本地 Agent 解耦：本地 Agent 只是其中一个“本地 Hub”，云端 Hub 遵循同一套协议。
+Corresponding code modules: `src/entry/src/main/ets/services/HubClient.ets` + Hub configuration in `model/AppSettings.ets` + cloud session flow in `Chat.ets`. This module is decoupled from the local Agent: the local Agent is just one of the "local Hubs", and cloud Hubs follow the same protocol.
 
-### 2.1 远端 Hub 模块（独立模块）
+### 2.1 Remote Hub Module (independent module)
 
-- **角色**：Hub 是运行在你的电脑或服务器上的 Agent 网关。App 通过 HTTP/SSE 连接 Hub，管理该 Hub 上的 Agent 与会话；Hub 自己负责调用本机的 Claude Code / Codex / 其他 Agent 或模型。
-- **配置**：在设置页添加多个 Hub（名称、Base URL、Token），切换当前 Hub；支持云端 Hub 与内置本地 Hub 并存。
-- **Agent 发现**：`GET /agent/agents` 获取 Agent 列表与在线/工作中状态；顶部芯片展示远端 Agent 的离线红点。
-- **会话协议**：
-  - `GET /agent/conversations` 列表、`POST /agent/conversations` 新建、`PATCH /agent/conversations/:id` 改名、`DELETE /agent/conversations/:id` 删除；
-  - `GET /agent/conversations/:id/messages` 拉取历史；
-  - `POST /agent/conversations/:id/messages` 发送消息，响应为 SSE 流：`event: delta / tool / status / done / error`；
-  - `POST /agent/conversations/:id/compact` 压缩、`/stop` 停止、`/switch-runtime` 切换聊天/终端；
-  - 终端：`/agent/conversations/:id/terminal/ws` WebSocket 透传。
-- **鉴权**：除本地 Hub 外，所有请求带 `Authorization: Bearer <token>`（同时兼容 `X-Agent-Token`）。App 不保存远端服务器的其他凭据。
-- **断线处理**：SSE 断开或超时后自动对账（拉取服务端消息判断是否已送达），未送达则补发；云端失败可见提示与重试；非连接类错误直接报错。
-- **多 Hub 状态**：`PinnedRef` 以 `hubId|agentId` 区分不同 Hub 的同名 Agent，状态轮询按 Hub 并行请求；本地 Hub 不因 token 为空被跳过。
-- **兼容对象**：任何实现上述 `/agent/*` HTTP+SSE 协议的网关都可以接入（例如 [jarvis-backend](https://github.com/stunfollow/jarvis-backend) 或自建服务）；服务端网关不在本仓库内，需按协议自行部署。
-- **安全建议**：跨公网使用时请为 Hub 配置 HTTPS 反向代理或仅通过可信组网（如 Tailscale / 局域网）访问；`network_config.json` 为兼容自建服务默认允许明文 HTTP。
+- **Role**: a Hub is an Agent gateway running on your computer or server. The App connects to the Hub via HTTP/SSE and manages the Agents and sessions on that Hub; the Hub itself is responsible for invoking the local Claude Code / Codex / other Agent or model on its machine.
+- **Configuration**: add multiple Hubs on the settings page (name, Base URL, Token) and switch the current Hub; supports cloud Hub and built-in local Hub coexisting.
+- **Agent discovery**: `GET /agent/agents` gets the Agent list and online/working status; the top chip shows a red offline dot for remote Agents.
+- **Session protocol**:
+  - `GET /agent/conversations` list, `POST /agent/conversations` create, `PATCH /agent/conversations/:id` rename, `DELETE /agent/conversations/:id` delete;
+  - `GET /agent/conversations/:id/messages` fetch history;
+  - `POST /agent/conversations/:id/messages` send message; the response is an SSE stream: `event: delta / tool / status / done / error`;
+  - `POST /agent/conversations/:id/compact` compact, `/stop` stop, `/switch-runtime` switch chat/terminal;
+  - Terminal: `/agent/conversations/:id/terminal/ws` WebSocket passthrough.
+- **Authentication**: except for the local Hub, all requests carry `Authorization: Bearer <token>` (also compatible with `X-Agent-Token`). The App does not store other credentials for remote servers.
+- **Disconnect handling**: after an SSE disconnect or timeout, reconcile automatically (fetch server messages to determine whether they were delivered) and resend if not delivered; cloud failures show a prompt and retry; non-connection errors are reported directly.
+- **Multi-Hub status**: `PinnedRef` distinguishes same-named Agents on different Hubs by `hubId|agentId`, and status polling requests run in parallel per Hub; the local Hub is not skipped because its token is empty.
+- **Compatible targets**: any gateway implementing the above `/agent/*` HTTP+SSE protocol can connect (e.g. [jarvis-backend](https://github.com/stunfollow/jarvis-backend) or a self-hosted service); the server-side gateway is not in this repository and must be deployed according to the protocol.
+- **Security advice**: when used across the public internet, configure an HTTPS reverse proxy for the Hub or access it only through trusted networking (such as Tailscale / LAN); `network_config.json` allows plaintext HTTP by default for compatibility with self-hosted services.
 
-### 2.2 本地 Agent 可调用的远端工具（扩展点）
+### 2.2 Remote Tools Callable by the Local Agent (extension points)
 
-以下能力只有在对应配置文件存在且功能开关打开时才生效，配置文件都放在手机沙箱工作区或 Agent 目录的 `.config/` 下：
+The following capabilities take effect only when the corresponding configuration file exists and the feature switch is on; configuration files are placed in the phone sandbox workspace or the Agent directory's `.config/`:
 
-| 能力 | 工具 | 配置 | 说明 |
+| Capability | Tools | Config | Description |
 |---|---|---|---|
-| SSH 远程执行 | `ssh_exec` | `.config/ssh.json` + `.config/ssh/fan_ed25519` | 纯 JS `ssh2`（`assets/ssh2.bundle.v2.js`）连接已配置的主机别名；写操作/重启前需用户确认；命令审计写入本地日志 |
-| Obsidian Vault 网关 | `vault_search`、`vault_read`、`vault_list`、`vault_capture`、`vault_write`、`vault_move`、`vault_sync` | `.config/vault.json`（base + token） | 连接你部署的 vault 网关，搜索/读写知识库、同步本地缓存、写工单文件 |
-| 文档提取服务 | `document_read` | `.config/fan-tools.json`（base + token） | PDF/Office 提取文本；服务端自建 |
-| 飞书 | `feishu_api`、`calendar`、`calendar_delete`、`todo` | `.feishu.json`（app_id/app_secret 或用户授权） | 飞书 OpenAPI，由工具层处理 token 刷新与权限提示 |
-| 外部任务/日历 | `tasks_query`、`tasks_get`、`tasks_meta`、`tasks_create`、`tasks_update`、`tasks_progress`、`tasks_status`、`tasks_due` | 宿主/配置文件 | 对接你自己的任务系统或数据源 |
-| GitHub 辅助 | `http` / `web_fetch` 相关 | `workspace/.config/github.json`（可选 token） | 访问 api.github.com / raw 时自动带 token，token 不进模型上下文 |
+| SSH remote execution | `ssh_exec` | `.config/ssh.json` + `.config/ssh/fan_ed25519` | Pure JS `ssh2` (`assets/ssh2.bundle.v2.js`) connects to configured host aliases; write operations/reboots require user confirmation; command audit written to a local log |
+| Obsidian Vault gateway | `vault_search`, `vault_read`, `vault_list`, `vault_capture`, `vault_write`, `vault_move`, `vault_sync` | `.config/vault.json` (base + token) | Connects to your deployed vault gateway, searches/reads/writes the knowledge base, syncs local cache, writes ticket files |
+| Document extraction service | `document_read` | `.config/fan-tools.json` (base + token) | PDF/Office text extraction; self-hosted service |
+| Feishu | `feishu_api`, `calendar`, `calendar_delete`, `todo` | `.feishu.json` (app_id/app_secret or user authorization) | Feishu OpenAPI; the tool layer handles token refresh and permission prompts |
+| External tasks/calendar | `tasks_query`, `tasks_get`, `tasks_meta`, `tasks_create`, `tasks_update`, `tasks_progress`, `tasks_status`, `tasks_due` | Host/config file | Connects to your own task system or data source |
+| GitHub helper | `http` / `web_fetch` related | `workspace/.config/github.json` (optional token) | Automatically carries the token when accessing api.github.com / raw; the token does not enter the model context |
 
-这些工具都是“窄工具”：只暴露明确动作，权限与配置由 App 设置页和本地文件控制。
+These tools are all "narrow tools": they expose only explicit actions, with permissions and configuration controlled by the App settings page and local files.
 
-#### 配置速查
+#### Configuration Quick Reference
 
-配置文件位于应用沙箱的工作区目录（通常 `/data/app/el2/100/base/com.ronnie.jarvisphone/haps/entry/files/workspace/`，可通过 `hdc file send` 写入；不同 Agent 的目录以 `config.json` 里的 `dir` 为准）。以下示例中的值请替换成你自己的：
+Configuration files are located in the app sandbox workspace directory (usually `/data/app/el2/100/base/com.ronnie.jarvisphone/haps/entry/files/workspace/`, writable via `hdc file send`; different Agent directories are determined by `dir` in `config.json`). Replace the values in the examples below with your own:
 
 ```jsonc
-// workspace/.config/vault.json —— Obsidian Vault 网关
-{ "base": "https://vault.example.com", "token": "<你的 vault 网关 token>" }
+// workspace/.config/vault.json —— Obsidian Vault gateway
+{ "base": "https://vault.example.com", "token": "<your vault gateway token>" }
 
-// workspace/.config/github.json —— GitHub API 可选 token（也支持环境变量 GITHUB_TOKEN）
-{ "token": "<你的 GitHub personal access token>" }
+// workspace/.config/github.json —— GitHub API optional token (also supports env var GITHUB_TOKEN)
+{ "token": "<your GitHub personal access token>" }
 
-// workspace/.search.json —— 搜索配置；不配置时默认用 Bing
-// 可选 Tavily：{ "provider": "tavily", "key": "<Tavily API key>" }
+// workspace/.search.json —— search config; defaults to Bing when not configured
+// Optional Tavily: { "provider": "tavily", "key": "<Tavily API key>" }
 
-// workspace/.feishu.json —— 飞书；App 首次启动会自动生成空模板
-{ "app_id": "<飞书应用 App ID>", "app_secret": "<飞书应用 App Secret>", "allow": ["open.feishu.cn"] }
+// workspace/.feishu.json —— Feishu; App auto-generates an empty template on first launch
+{ "app_id": "<Feishu App ID>", "app_secret": "<Feishu App Secret>", "allow": ["open.feishu.cn"] }
 
-// <Agent 目录>/.config/fan-tools.json —— PDF/Office 文档提取服务
-{ "base": "https://docs.example.com", "token": "<文档提取服务 token>" }
+// <Agent directory>/.config/fan-tools.json —— PDF/Office document extraction service
+{ "base": "https://docs.example.com", "token": "<document extraction service token>" }
 
-// <Agent 目录>/.config/ssh.json —— 远程机台（ssh_exec）
+// <Agent directory>/.config/ssh.json —— remote machines (ssh_exec)
 {
   "defaults": { "port": 22, "timeoutMs": 30000, "maxOutput": 20000 },
   "hosts": {
     "my-pc": {
-      "host": "100.64.0.1",              // 你的电脑/服务器地址（可用组网 IP）
+      "host": "100.64.0.1",              // your computer/server address (mesh network IP allowed)
       "user": "your-user",
       "port": 22,
-      "key": ".config/ssh/my_ed25519",    // 相对 Agent 目录的私钥路径，权限 600
-      "hostKeySha256": "SHA256:..."       // 必填：ssh-keyscan/ssh-keygen 得到的主机公钥指纹
+      "key": ".config/ssh/my_ed25519",    // private key path relative to Agent directory, permissions 600
+      "hostKeySha256": "SHA256:..."       // required: host public key fingerprint from ssh-keyscan/ssh-keygen
     }
   }
 }
 ```
 
-SSH 还需要把仓库里的 `assets/ssh2.bundle.v2.js` 复制到 `<Agent 目录>/lib/ssh2.bundle.v2.js`（该文件不进 App 包，通过本地文件写入设备）。私钥建议只在手机本地生成/保存，不要提交到仓库。
+SSH also requires copying `assets/ssh2.bundle.v2.js` from the repository to `<Agent directory>/lib/ssh2.bundle.v2.js` (this file is not included in the App package; write it to the device as a local file). Private keys are recommended to be generated/stored only locally on the phone; do not commit them to the repository.
 
-飞书、Vault、SSH、搜索等外部配置未填写时，对应工具会返回明确的“未配置”提示，不影响基础聊天。
-
----
-
-## 三、进阶功能
-
-### 3.1 语音模块
-
-对应代码模块：`services/VoicePipeline.ets`、`AsrService.ets`、`AsrCloudClient.ets`、`WakeWordService.ets`、`KwsWorker.ets`、`VoiceprintGate.ets`、`VoiceprintWorker.ets`、`TtsService.ets`、`pages/Voice.ets` 等。
-
-**整体状态机**：`idle（待机）→ listening（聆听）→ thinking（思考）→ speaking（播报）→ error`；支持单轮语音与连续对话模式，连续模式下静音自动发送。
-
-#### 语音唤醒（本地离线 KWS）
-
-- 引擎：`sherpa-onnx` 的 `KeywordSpotter`，模型 `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20` int8（`rawfile/kws/`），纯本地推理，音频不上传。
-- 唤醒词：设置页「语音唤醒」开关 + 唤醒词编辑；默认 `jarvis同学`；支持中文（`kws_pinyin.json` 汉字→ppinyin）与英文单词（`kws/en.phone` 发音词典）。
-- 触发方式：待机时复用 `AsrService` 常驻采集的 16k/mono PCM 帧喂 `KwsWorker`；命中后进入聆听并自动对话；播报与识别期间暂停，避免自触发；唤醒命中阈值 `0.25`。
-- 默认开启，可在设置页关闭并自定义唤醒词。
-
-#### 声纹识别（本地）
-
-- 模型：CampsPlus 声纹模型（`rawfile/campplus_zh_en.onnx`），在 `VoiceprintWorker` 中本地提取 embedding。
-- 门控：`VoiceprintGate` 维护用户声纹模板（4 段距离模板，阈值 0.60），用于避免旁人/会议声音误触发；唤醒后或识别结果仍过声纹门控。
-- 提供「声纹测试」页（近场/中场/远场）；默认启用，可在 Voice 设置关闭。
-
-#### 语音识别（ASR）
-
-- **本地模式**：HarmonyOS Core Speech Kit 本地识别，保留为兜底。
-- **云端模式**（设置 → Voice → 语音识别）：
-  - 豆包流式 2.0：`bigmodel_async`（推荐）/ `bigmodel` / `bigmodel_nostream`；
-  - 千问：`qwen-audio-3.1-asr-flash-streaming`；
-  - WebSocket 流式 PCM 分包（豆包 200ms、千问 100ms），partial / final 回调；
-  - 支持热词、API Key 仅本机存储；云端失败/断网自动回退本地并提示；
-  - 连续模式支持长文本与静音自动发送。
-- 本地识别与云端识别共用 `AsrService` 常驻采集（16k 单声道 S16LE）；采集保持常驻（`keepAlive`），切换麦克风/重建采集不丢失状态，并由 3 秒无帧看门狗自动恢复，修复车内说一句话后失效的问题。
-
-#### 播报（TTS）与交互
-
-- `TtsService` 通过系统语音合成播报回复，走 `VOICE_ASSISTANT` 音频流（车机/媒体音量可能影响；需保证该流音量非零）。
-- 语音模式下支持打断/停止播报；小窗与桌面卡片三按钮（播放/暂停说话、回全双工、切换语音/文字）。
-- 音频路由：`AsrService` 按 `micMode`（auto/phone/bluetooth/smart）选择输入源；车机蓝牙/HiCar 只作为输出，输入优先手机内置麦克风 + AEC；只有真蓝牙耳机才走 SCO/HFP。
-- 语音入口：聊天页语音按钮、Voice 页面、桌面卡片、VoiceFormAbility、可选画中画小窗（`PiPManager` / `PiPFace`）。
-
-### 3.2 手表模块（独立模块）
-
-对应代码模块：`services/WatchBridge.ets` + `VoicePipeline.ets` 中的 `WatchSink` 回调 + `module.json5` 的 Wear Engine 配置。
-
-- **定位**：手机侧作为 Wear Engine P2P 服务端，与手表端独立 App（`com.ronnie.jarviswatch`）配对；手表不直接访问电脑/服务器，所有任务由手机转发。
-- **通信**：通过 Wear Engine `P2pClient` 收发 JSON 消息（单条上限约 4KB），字段包含协议版本 `v`、`type`、`device`、`bundle`、`seq`、`ts` 等。
-- **消息类型**：
-  - 手机 → 手表：`status`（状态变化）、`asrPartial` / `asrFinal`（识别中/最终文本）、`reply` / `replyDone`（回复与完成）、`error`、`agents`（可用 Agent 列表与当前 Agent）。
-  - 手表 → 手机：音频流（PCM 分片，交手机 ASR）、控制命令（开始/停止、切换 Agent、选择话题等）。
-- **语音链路**：手表音频 → 手机 ASR → 手机本地/远端 Agent → 手机 TTS；状态、识别文本、回复实时推回手表。
-- **Agent 与话题**：手表可查看手机端可用 Agent 列表、切换当前 Agent；手机端当前会话标题/Agent 随状态推送。
-- **配置**：
-  - `src/entry/src/main/module.json5` 的 `metadata.client_id`：AGC「项目设置 → 常规 → 应用」的 Client ID（仓库中为占位符 `REPLACE_WITH_YOUR_AGC_CLIENT_ID`）；
-  - `src/entry/src/main/ets/services/WatchBridge.ets` 的 `WATCH_APP_ID`：手表应用在 AGC 的 App ID（仓库中为占位符 `REPLACE_WITH_YOUR_WATCH_APP_ID`），`WATCH_BUNDLE` 为手表包名（默认 `com.ronnie.jarviswatch`）；
-  - 本地构建时在根目录创建 `wear.local.json`（已 gitignore）：`{ "clientId": "<AGC Client ID>", "watchAppId": "<手表 App ID>" }`，`./build.sh` 会自动临时注入并还原；也可以按提示直接替换两个占位符；
-  - 开源使用/二次分发时请使用你在 AGC 创建的应用信息，并保证手机与手表应用来自同一 AGC 项目，签名 profile 中 app-identifier 匹配（详见 Wear Engine P2P 配对要求）。
+When external configs such as Feishu, Vault, SSH, and search are not filled in, the corresponding tools return a clear "not configured" prompt without affecting basic chat.
 
 ---
 
-## 附录：模块与分类对照
+## III. Advanced Features
 
-| 目录/文件 | 所属分类 | 作用 |
+### 3.1 Voice Module
+
+Corresponding code modules: `services/VoicePipeline.ets`, `AsrService.ets`, `AsrCloudClient.ets`, `WakeWordService.ets`, `KwsWorker.ets`, `VoiceprintGate.ets`, `VoiceprintWorker.ets`, `TtsService.ets`, `pages/Voice.ets`, etc.
+
+**Overall state machine**: `idle → listening → thinking → speaking → error`; supports single-turn voice and continuous conversation modes; in continuous mode silence auto-sends.
+
+#### Voice Wake (local offline KWS)
+
+- Engine: `sherpa-onnx`'s `KeywordSpotter`, model `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20` int8 (`rawfile/kws/`), pure local inference, audio is not uploaded.
+- Wake word: settings page "Voice Wake" switch + wake word editing; default `jarvis同学`; supports Chinese (`kws_pinyin.json` Chinese characters→ppinyin) and English words (`kws/en.phone` pronunciation dictionary).
+- Trigger: in standby it reuses the 16k/mono PCM frames persistently captured by `AsrService`, feeding `KwsWorker`; on a hit it enters listening and starts conversation automatically; paused during playback and recognition to avoid self-triggering; wake hit threshold `0.25`.
+- Enabled by default; can be turned off on the settings page and the wake word customized.
+
+#### Voiceprint Recognition (local)
+
+- Model: CampsPlus voiceprint model (`rawfile/campplus_zh_en.onnx`), locally extracts embeddings in `VoiceprintWorker`.
+- Gating: `VoiceprintGate` maintains a user voiceprint template (4-segment distance template, threshold 0.60) to avoid false triggers from bystanders / meeting sounds; after wake, or for recognition results, it still passes through voiceprint gating.
+- Provides a "Voiceprint Test" page (near-field/mid-field/far-field); enabled by default, can be turned off in Voice settings.
+
+#### Speech Recognition (ASR)
+
+- **Local mode**: HarmonyOS Core Speech Kit local recognition, kept as fallback.
+- **Cloud mode** (Settings → Voice → Speech Recognition):
+  - Doubao streaming 2.0: `bigmodel_async` (recommended) / `bigmodel` / `bigmodel_nostream`;
+  - Qwen: `qwen-audio-3.1-asr-flash-streaming`;
+  - WebSocket streaming PCM chunking (Doubao 200ms, Qwen 100ms), partial / final callbacks;
+  - Supports hot words; API Key stored locally only; cloud failure/offline automatically falls back to local with a prompt;
+  - Continuous mode supports long text and silence auto-send.
+- Local recognition and cloud recognition share `AsrService`'s persistent capture (16k mono S16LE); capture stays persistent (`keepAlive`), switching microphones/rebuilding capture does not lose state, and a 3-second no-frame watchdog auto-recovers, fixing the issue where voice stopped working after one sentence in the car.
+
+#### Playback (TTS) and Interaction
+
+- `TtsService` announces replies via system speech synthesis, using the `VOICE_ASSISTANT` audio stream (car/media volume may affect it; ensure that stream's volume is non-zero).
+- Voice mode supports interrupting/stopping playback; the small window and desktop card have three buttons (play/pause speaking, return to full duplex, switch voice/text).
+- Audio routing: `AsrService` selects the input source by `micMode` (auto/phone/bluetooth/smart); car Bluetooth/HiCar is output-only, and input prioritizes the phone's built-in microphone + AEC; only real Bluetooth headsets use SCO/HFP.
+- Voice entries: chat page voice button, Voice page, desktop card, VoiceFormAbility, optional picture-in-picture small window (`PiPManager` / `PiPFace`).
+
+### 3.2 Watch Module (independent module)
+
+Corresponding code modules: `services/WatchBridge.ets` + the `WatchSink` callback in `VoicePipeline.ets` + Wear Engine configuration in `module.json5`.
+
+- **Positioning**: the phone side acts as the Wear Engine P2P server, paired with the independent watch App (`com.ronnie.jarviswatch`); the watch does not directly access the computer/server, and all tasks are forwarded by the phone.
+- **Communication**: sends/receives JSON messages via Wear Engine `P2pClient` (single message limit about 4KB), with fields including protocol version `v`, `type`, `device`, `bundle`, `seq`, `ts`, etc.
+- **Message types**:
+  - Phone → watch: `status` (status change), `asrPartial` / `asrFinal` (interim/final text), `reply` / `replyDone` (reply and completion), `error`, `agents` (available Agent list and current Agent).
+  - Watch → phone: audio stream (PCM chunks, sent to phone ASR), control commands (start/stop, switch Agent, select topic, etc.).
+- **Voice pipeline**: watch audio → phone ASR → phone local/remote Agent → phone TTS; status, recognized text, and replies are pushed back to the watch in real time.
+- **Agent and topics**: the watch can view the available Agent list on the phone and switch the current Agent; the phone's current session title/Agent is pushed with status.
+- **Configuration**:
+  - `metadata.client_id` in `src/entry/src/main/module.json5`: the Client ID from AGC "Project Settings → General → App" (placeholder `REPLACE_WITH_YOUR_AGC_CLIENT_ID` in the repository);
+  - `WATCH_APP_ID` in `src/entry/src/main/ets/services/WatchBridge.ets`: the watch app's App ID in AGC (placeholder `REPLACE_WITH_YOUR_WATCH_APP_ID` in the repository); `WATCH_BUNDLE` is the watch package name (default `com.ronnie.jarviswatch`);
+  - For local builds, create `wear.local.json` in the root directory (gitignored): `{ "clientId": "<AGC Client ID>", "watchAppId": "<Watch App ID>" }`; `./build.sh` automatically injects it temporarily and restores it; you can also directly replace the two placeholders as prompted;
+  - When using open source / redistributing, use the app information you created in AGC, ensure the phone and watch apps come from the same AGC project, and the app-identifier in the signing profile matches (see Wear Engine P2P pairing requirements for details).
+
+---
+
+## Appendix: Module and Category Mapping
+
+| Directory/File | Category | Role |
 |---|---|---|
-| `src/agentcore/` | 基础 | 本地 Agent 内核、Provider/Agent 配置、工具与技能、Node 桥 |
-| `src/entry/.../pages/Chat.ets` | 基础 + 拓展 | 聊天 UI、本地/远端 Hub 会话交互 |
-| `src/entry/.../services/HubClient.ets` | 拓展 | 远端 Hub HTTP/SSE/终端客户端（独立模块） |
-| `src/entry/.../pages/Terminal.ets` | 基础 + 拓展 | 会话终端 TUI（依赖 Hub 终端协议） |
-| `src/sysbridge/`、`sysbridge-common/` | 基础 | 系统能力桥、无障碍/设备能力 |
-| `src/entry/.../services/VoicePipeline.ets` 等语音文件 | 进阶 · 语音 | 唤醒、声纹、ASR、TTS、状态机与路由 |
-| `src/entry/.../services/WatchBridge.ets` | 进阶 · 手表 | Wear Engine P2P 手机侧桥接 |
-| `assets/ssh2.bundle.v2.js` + `ssh_exec` 工具 | 拓展 | 本地 Agent 的 SSH 远程执行依赖 |
+| `src/agentcore/` | Basic | Local Agent core, Provider/Agent configuration, tools and skills, Node bridge |
+| `src/entry/.../pages/Chat.ets` | Basic + Extended | Chat UI, local/remote Hub session interaction |
+| `src/entry/.../services/HubClient.ets` | Extended | Remote Hub HTTP/SSE/terminal client (independent module) |
+| `src/entry/.../pages/Terminal.ets` | Basic + Extended | Session terminal TUI (depends on Hub terminal protocol) |
+| `src/sysbridge/`, `sysbridge-common/` | Basic | System capability bridge, accessibility/device capabilities |
+| `src/entry/.../services/VoicePipeline.ets` and other voice files | Advanced · Voice | Wake, voiceprint, ASR, TTS, state machine and routing |
+| `src/entry/.../services/WatchBridge.ets` | Advanced · Watch | Wear Engine P2P phone-side bridge |
+| `assets/ssh2.bundle.v2.js` + `ssh_exec` tool | Extended | SSH remote execution dependency of the local Agent |
