@@ -2,6 +2,8 @@
 
 JARVIS 手机版：鸿蒙原生（ArkTS / ArkUI）个人助理 App，支持连接远端 Hub，也支持在 App 内运行本地 Agent（内嵌 Node 运行时）。
 
+相关仓库：[jarvis-backend](https://github.com/stunfollow/jarvis-backend)（电脑 / 服务器端 Hub 网关与远端 lan-agent）· [jarvis-watch](https://github.com/stunfollow/jarvis-watch)（手表端 App）· [Jarvis-mac](https://github.com/stunfollow/Jarvis-mac)（macOS 桌面版）
+
 - bundleName：`com.ronnie.jarvisphone`
 - 当前版本：**2.10.5**
 - 形态：HarmonyOS 7 / API 26 原生应用，竖屏移动端
@@ -31,7 +33,7 @@ JARVIS 手机版：鸿蒙原生（ArkTS / ArkUI）个人助理 App，支持连�
 | 模型名 | 本地 Agent 对话必需 | 填 Provider 实际返回的模型 ID；本地服务可用 `curl http://<host>:<port>/v1/models` 查看，名称必须完全一致 |
 | 唤醒词 / 声纹模型 | 已内置 | 仓库 `src/entry/src/main/resources/rawfile/` 已包含 KWS 与声纹模型，无需额外下载 |
 | 云端 ASR Key | 可选 | 不配置则用系统本地识别；要用豆包/千问时到对应云厂商控制台申请 Key，在 App 的「设置 → Voice → 语音识别」里填写 |
-| 远端 Hub 网关 | 可选（拓展功能） | 本仓库只包含手机客户端；需要自行部署兼容 `/agent/*` 协议的网关（或使用你已有的电脑端服务），然后在 App 设置里填 Hub 地址与 Token |
+| 远端 Hub 网关 | 可选（拓展功能） | 本仓库只包含手机客户端；电脑 / 服务器端的 Hub 网关见 [jarvis-backend](https://github.com/stunfollow/jarvis-backend)。按对应部署方式（本机 Hub 或远端 lan-agent）启动后，在 App 设置里填 Hub 地址与 Token |
 | 手表 AGC 信息 | 仅手表功能需要 | 在 AppGallery Connect 创建自己的应用，在根目录创建 `wear.local.json`（已 gitignore）填入 `clientId`、`watchAppId`，`./build.sh` 会自动临时注入 `module.json5` 和 `WatchBridge.ets`；也可手动替换占位符（详见 [docs/FEATURES.md](docs/FEATURES.md)） |
 | 可选外部工具配置 | 可选 | 飞书、搜索、Vault、SSH 等配置放在应用沙箱工作区的 `.feishu.json`、`.search.json`、`.config/vault.json`、`.config/ssh.json` 等文件里，示例见 [docs/FEATURES.md](docs/FEATURES.md#配置速查) |
 
