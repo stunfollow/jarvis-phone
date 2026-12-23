@@ -1,159 +1,159 @@
-# fan Phone Control: StarPivot / Shizuku Approach Discussion
+# fan 操作手机：StarPivot / Shizuku 方案讨论
 
-> Status: Discussion draft, not implemented.  
-> Date: 2026-12-11  
-> Goal: Give local fan the ability to "see the screen, tap, type, launch Apps" without breaking the existing Agent architecture and security boundaries.
-
----
-
-## 1. What StarPivot Is
-
-In one sentence: **Shizuku for HarmonyOS**. It uses the local `hdcd` loopback channel under developer mode to obtain `uid=2000(shell)`, then wraps it as a local HTTP interface.
-
-- Address: `http://127.0.0.1:18790/v1/*`
-- Auth: `X-StarPivot-Token`, 24 hex digits, single token, no scope
-- Capabilities:
-  - Screenshot (JPEG base64)
-  - Tap / swipe / key / text input
-  - UI tree exported by `uitest dumpLayout`
-  - Process, file, app start/stop / uninstall
-  - Arbitrary shell (disabled by default, high-risk switch)
-- Activation: developer mode + USB debugging; the App connects directly to `hdcd` (RSA-3072 handshake), or run `pc-broker` on a computer
-- Background: independent worker process (`entry_test`, `process: ":worker"`) + launched via `aa test` + `appRecovery` + 15-second watchdog; still stops after reboot or manual clear
-- Boundary: not root; cannot read `/data/app` or modify system partitions; cannot remotely unlock the lock screen
-
-Its key design is not "getting a shell", but **narrowing the shell into a set of callable actions**.
+> 状态：讨论稿，未实施。  
+> 日期：2026-12-11  
+> 目标：让本地 fan 具备“看屏幕、点按、输入、启动 App”的能力，同时不破坏现有 Agent 架构和安全边界。
 
 ---
 
-## 2. Shizuku's Pattern
+## 1. StarPivot 是什么
 
-On Android, Shizuku uses `adb`/root to start an `app_process` running as the shell identity, then exposes system APIs to ordinary Apps via **binder**; Apps apply for permissions one by one and can call only after user authorization.
+一句话：**鸿蒙版 Shizuku**。它利用开发者模式下的本机 `hdcd` 回环通道，拿到 `uid=2000(shell)`，再包装成本机 HTTP 接口。
 
-Comparison with StarPivot:
+- 地址：`http://127.0.0.1:18790/v1/*`
+- 鉴权：`X-StarPivot-Token`，24 位十六进制，单 token、无 scope
+- 能力：
+  - 截屏（JPEG base64）
+  - 点击 / 滑动 / 按键 / 文本输入
+  - `uitest dumpLayout` 导出的 UI 树
+  - 进程、文件、应用启停 / 卸载
+  - 任意 shell（默认关闭，高危开关）
+- 激活：开发者模式 + USB 调试；App 内直连 `hdcd`（RSA-3072 握手），或电脑跑 `pc-broker`
+- 后台：独立 worker 进程（`entry_test`，`process: ":worker"`）+ `aa test` 拉起 + `appRecovery` + 15 秒看门狗；重启或手动清除后仍会停
+- 边界：不是 root，读不到 `/data/app`、改不了系统分区；锁屏不能远程解锁
 
-| | Shizuku (Android) | StarPivot (HarmonyOS) |
+它的关键设计不是“拿 shell”，而是**把 shell 收窄成一组可调用的动作**。
+
+---
+
+## 2. Shizuku 的模式
+
+Android 上 Shizuku 用 `adb`/root 起一个 `app_process`，以 shell 身份运行，再通过 **binder** 把系统 API 暴露给普通 App；App 逐个申请权限，用户授权后才能调用。
+
+和 StarPivot 对比：
+
+| | Shizuku（Android） | StarPivot（鸿蒙） |
 |---|---|---|
-| Permission source | adb/root launches a shell process | Developer mode + local hdcd handshake |
-| Capability distribution | binder + per-app authorization | HTTP + single token |
-| Capability focus | System APIs (package management, Activity, etc.) | UI automation + shell |
-| Keep-alive | Independent service process | Test framework worker process |
-| After reboot | Usually needs reactivation | Needs reactivation |
+| 权限来源 | adb/root 拉起 shell 进程 | 开发者模式 + 本机 hdcd 握手 |
+| 能力分发 | binder + 每应用授权 | HTTP + 单 token |
+| 能力侧重 | 系统 API（包管理、Activity 等） | UI 自动化 + shell |
+| 保活 | 独立服务进程 | 测试框架 worker 进程 |
+| 重启后 | 通常要重新激活 | 要重新激活 |
 
-Commonality: **user actively enables the debug channel → privileged process → narrow interface → ordinary App calls**. This structure can be borrowed directly.
-
----
-
-## 3. Points Most Useful for fan
-
-1. **Do not expose `/v1/shell` to the model**
-   Give fan narrow tools such as `phone_ui`, `phone_tap`, `phone_swipe`, `phone_text`, `phone_key`, `phone_app_start`; shell stays only in the manual terminal.
-
-2. **UI dump first, screenshot as fallback**
-   `uitest dumpLayout` returns a node tree with `text/type/bounds/clickable`, compressed into dozens of nodes for the model, which saves tokens compared with screenshots and gives accurate coordinates. Whether current `Qwen4` / `deepseek-flash` support vision must be confirmed on the provider side; if not, use the UI tree only.
-
-3. **Tap by node ID, do not let the model report coordinates**
-   `phone_ui` returns a node list (`id/text/type/bounds/clickable`), `phone_tap` accepts a node id, and the tool layer converts cached bounds into physical pixels. This greatly reduces mis-taps.
-
-4. **Serial queue**
-   Inside StarPivot all requests are serial because hdcd has only one session. fan should also be serial; do not fire concurrently; one action → re-dump → decide the next step.
-
-5. **Token does not enter the model context**
-   Port and token go in local settings or environment variables and are held by the tool layer; redacted in logs, SSE, and facts. The model only sees "phone action succeeded/failed", never the token.
-
-6. **Permission tiers + app allowlist + audit**
-   Default read-only (dump/screenshot/app list); tap and input require explicit user enablement; payment, banking, uninstall, sending messages, and deletion must require second confirmation; every action writes an audit log. StarPivot's `/v1/shell` high-risk switch follows this idea.
-
-7. **Health check and capability discovery**
-   First check `/v1/ping` to see whether `broker` is true, then `/v1/capabilities`; if unreachable, prompt the user to open StarPivot and activate it, don't guess.
-
-8. **Process isolation keep-alive**
-   StarPivot puts the gateway in an independent worker process, so the gateway stays alive even when the main UI is swiped away. This idea also applies to fan: if fan's Node keeps running in jarvis's main process, then when operating other Apps jarvis goes to the background and Node may be frozen. **This is the biggest engineering difficulty of "letting fan control the phone", not an interface issue.**
+两者的共同点：**用户主动开调试通道 → 特权进程 → 窄接口 → 普通 App 调用**。这套结构可以直接借。
 
 ---
 
-## 4. How fan Connects Specifically (Design)
+## 3. 对 fan 最有用的几个点
 
-Add a `phone` tool module on the Node side, with configuration:
+1. **不要把 `/v1/shell` 暴露给模型**
+   给 fan 的是 `phone_ui`、`phone_tap`、`phone_swipe`、`phone_text`、`phone_key`、`phone_app_start` 这类窄工具，shell 只留在人工终端里。
+
+2. **UI dump 优先，截图兜底**
+   `uitest dumpLayout` 返回带 `text/type/bounds/clickable` 的节点树，压缩成几十个节点给模型，比截图省 token、坐标也准。当前 `Qwen4` / `deepseek-flash` 是否支持视觉要在 provider 侧确认；不支持就纯 UI 树。
+
+3. **按节点编号点击，不让模型报坐标**
+   `phone_ui` 返回节点列表（`id/text/type/bounds/clickable`），`phone_tap` 接受节点 id，工具层用缓存 bounds 换算成物理像素。这样能大幅减少点错。
+
+4. **串行队列**
+   StarPivot 内部因为 hdcd 只有一条会话，所有请求串行。fan 也要串行，不要并发刷；一次动作 → 重新 dump → 再决定下一步。
+
+5. **token 不进模型上下文**
+   端口和 token 放本地 settings 或环境变量，工具层持有；日志、SSE、facts 里都脱敏。模型只看到“手机操作成功/失败”，看不到 token。
+
+6. **权限分层 + 应用白名单 + 审计**
+   默认只读（dump/截图/应用列表）；点击和输入要用户显式开启；支付、银行、卸载、发消息、删除必须二次确认；每个动作写审计日志。StarPivot 的 `/v1/shell` 高危开关就是这个思路。
+
+7. **健康检查和能力发现**
+   先 `/v1/ping` 看 `broker` 是否 true，再 `/v1/capabilities`；不通就提示用户打开 StarPivot 激活，不要瞎试。
+
+8. **进程隔离保活**
+   StarPivot 把网关放进独立 worker 进程，主界面被划掉网关还在。这个思路对 fan 也成立：如果 fan 的 Node 一直跑在 jarvis 主进程里，操作别的 App 时 jarvis 进后台，Node 可能被冻结。**这是“让 fan 操作手机”最大的工程难点，不是接口问题。**
+
+---
+
+## 4. fan 具体怎么接（设计）
+
+在 Node 侧加一个 `phone` 工具模块，配置：
 
 ```
 base: http://127.0.0.1:18790
-token: copied by the user on StarPivot's "Interfaces" page
+token: 用户在 StarPivot「接口」页复制
 ```
 
-First make a minimal viable tool set:
+工具集先做最小可用：
 
 - `phone_status` → ping/capabilities
-- `phone_ui` → dumpLayout, compressed into a node list
+- `phone_ui` → dumpLayout，压缩成节点列表
 - `phone_tap` / `phone_swipe` / `phone_key` / `phone_text`
-- `phone_apps` → app list/launch
-- `phone_screen` → screenshot, only when a vision model is needed or the UI tree cannot obtain content
+- `phone_apps` → 应用列表/启动
+- `phone_screen` → 截图，仅在需要视觉模型或 UI 树拿不到内容时用
 
-Give the Agent a separate prompt:
+Agent prompt 单独一套：
 
-> Observe first, then act; only one step at a time; re-dump to verify after each action; do not guess coordinates; if the target cannot be found, fall back or ask the owner; must stop and confirm when sending, paying, deleting, or uninstalling.
+> 先观察再动作；每次只做一步；动作后重新 dump 验证；不要猜坐标；找不到目标就回退或问主人；涉及发送、支付、删除、卸载必须停下来确认。
 
-Task mode gets its own step budget (20–30 steps), not mixed with the Feishu task's 12 steps.
+任务模式单独给步数预算（20–30 步），不要和飞书任务的 12 步混在一起。
 
-**Priority**: if it can be solved with the Feishu API, system Intent, or deep link, do not use UI automation. UI automation is only for Apps without APIs; it is slow, fragile, and high-risk.
-
----
-
-## 5. What Can / Cannot Be Done
-
-**Can**: open Apps, read the screen, tap, swipe, type, back/home, launch apps, read the current UI structure.
-
-**Cannot**:
-
-- Bypass login or verification codes
-- Operate bank/payment security windows
-- Read other Apps' private data
-- Unlock the lock screen (unless the PIN is stored in StarPivot, not recommended)
-- Auto-recover after reboot
-- Guarantee not being killed by the system in the background
+**优先级**：能用飞书 API、系统 Intent、深链解决的，不要用 UI 自动化。UI 自动化只用于没有 API 的 App，慢、脆、风险高。
 
 ---
 
-## 6. Risks
+## 5. 能做到 / 做不到
 
-- **Developer mode + USB debugging is a whole-device security downgrade.** StarPivot's token only protects its own gateway and does not change `hdcd`'s permission surface. The local loopback handshake has no user confirmation, meaning that after debugging is enabled, theoretically other local Apps can also take a similar path; whether this is true on all models needs real testing. Do not leave debugging enabled long-term on your primary phone.
-- **Single token = all capabilities.** Getting the token means screenshot, tap, and read files. Must be isolated inside fan; do not pass it to the model or third-party pages.
-- **CORS is `*`.** Web pages on the device can also call it if they obtain the token; fan does not need this, so do not put the token in a WebView.
-- **System updates may break it.** This exploits the debug channel, not a stable platform API; StarPivot may become unavailable at any time after HarmonyOS tightens it.
-- **Misoperation is costly.** Wrong messages, accidental payments, and accidental data deletion can all happen; an allowlist + second confirmation are necessary.
-- **StarPivot's worker background is a test framework hack.** It works, but is fragile; do not treat it as a system-level persistent solution.
+**能**：打开 App、读屏、点按、滑动、输入、返回/主页、启动应用、读当前界面结构。
 
----
+**不能**：
 
-## 7. Other Routes and Why They Are Inferior to StarPivot
-
-- **Accessibility**: docs say third parties can implement it, but HarmonyOS 5/6/7 actually disabled node queries and simulated operations, and settings has no third-party service entry; auto-clicker-style Apps are basically unusable on stock HarmonyOS.
-- **TestKit UI Driver**: a test framework, suitable for development debugging, not production.
-- **Intents Kit**: can only invoke declared intents, with narrow coverage; suitable for fixed actions like "open navigation / create calendar event / make a call", not arbitrary interfaces.
-- **PC hdc + uitest**: usable for development debugging now, but not autonomous on the phone.
-- **HID hardware injection**: can bypass accessibility, but requires external hardware, which is excessive.
+- 绕过登录、验证码
+- 操作银行/支付的安全窗口
+- 读其他 App 的私有数据
+- 锁屏解锁（除非把 PIN 存进 StarPivot，不建议）
+- 重启后自动恢复
+- 保证后台不被系统杀
 
 ---
 
-## 8. Recommendations
+## 6. 风险
 
-Treat StarPivot as an **experimental add-on**, not jarvis's core architecture:
-
-1. **Step 0**: install StarPivot on a backup phone, enable debugging, confirm `/v1/ping` returns `broker:true`; do not leave it enabled long-term on your primary phone.
-2. **Step 1**: only implement read-only `phone_ui` + `phone_apps`, letting fan "understand the screen" without tapping.
-3. **Step 2**: allowlist 3–5 Apps, enable tap/input, confirm each action, and record audits.
-4. **Step 3**: if it proves valuable, then consider moving fan's Node to an independent worker process to solve "jarvis is frozen once it goes to the background"; this step depends on StarPivot's shell, is a hack, and is not recommended to do at the start.
-5. **Never do**: expose shell to the model, store the lock screen PIN, operate payments/banking, leave USB debugging enabled long-term on the primary phone.
-
-One-sentence summary: **StarPivot provides the "hands" and "eyes", Shizuku provides the "privileged proxy + per-app authorization" paradigm; what fan really lacks is not interfaces, but background survival, the observe-action loop, and security boundaries.**
+- **开发者模式 + USB 调试是整机安全降级。** StarPivot 的 token 只保护它自己的网关，不改变 `hdcd` 的权限面。本机回环握手不做用户确认，意味着开了调试后，理论上本机其他 App 也能走类似路径；具体是否所有机型都如此要实测。不要把主力机长期开着调试。
+- **单 token = 全部能力。** 拿到 token 就能截屏、点按、读文件。fan 里要隔离，不要传给模型或第三方页面。
+- **CORS 是 `*`。** 设备上的 Web 页面如果拿到 token 也能调；fan 不需要这个，别把 token 放进 WebView。
+- **系统更新可能失效。** 这是利用调试通道，不是稳定平台 API；鸿蒙收紧后 StarPivot 可能随时不可用。
+- **误操作代价高。** 发错消息、误支付、误删数据都可能发生；白名单 + 二次确认是必须的。
+- **StarPivot 的 worker 后台是测试框架 hack。** 能跑，但脆弱；不要把它当系统级常驻方案。
 
 ---
 
-## References
+## 7. 其他路线，为什么不如 StarPivot
+
+- **无障碍**：文档写三方可实现，但 HarmonyOS 5/6/7 实际关闭了节点查询和模拟操作，设置里也没有第三方服务入口；连点器类 App 在纯血鸿蒙上基本不可用。
+- **TestKit UI Driver**：测试框架，适合开发调试，不适合生产运行。
+- **Intents Kit**：只能调已声明的意图，覆盖窄；适合“打开导航/建日程/打电话”这类固定动作，不适合任意界面。
+- **PC hdc + uitest**：现在开发调试可用，但不是手机自主。
+- **HID 硬件注入**：能绕过无障碍，但要外接设备，过度。
+
+---
+
+## 8. 建议
+
+把 StarPivot 当**实验性外挂**，不是 jarvis 的核心架构：
+
+1. **第 0 步**：备用机装 StarPivot，开调试，确认 `/v1/ping` 的 `broker:true`；主力机先别长期开。
+2. **第 1 步**：只做只读 `phone_ui` + `phone_apps`，让 fan 能“看懂屏幕”，不点。
+3. **第 2 步**：白名单 3–5 个 App，开点击/输入，逐动作确认，记录审计。
+4. **第 3 步**：如果确实有价值，再考虑把 fan 的 Node 搬到独立 worker 进程，解决“jarvis 进后台就被冻结”的问题；这一步依赖 StarPivot 的 shell，属于 hack，不建议一开始就做。
+5. **永远不做**：把 shell 暴露给模型、存锁屏 PIN、操作支付/银行、在主力机长期开 USB 调试。
+
+一句话总结：**StarPivot 提供了“手”和“眼”，Shizuku 提供了“特权代理 + 按应用授权”的范式；fan 真正缺的不是接口，而是后台存活、观察-动作循环和安全边界。**
+
+---
+
+## 参考
 
 - [StarPivot GitHub](https://github.com/XiotenStellar67/StarPivot)
-- [Shizuku Official Documentation](https://shizuku.rikka.app/guide/setup/)
-- [Shizuku Principle Introduction](https://shizuku.rikka.app/introduction.html)
-- [Huawei Developer Q&A: Accessibility capabilities no longer open to third parties](https://developer.huawei.com/consumer/cn/forum/topic/0208228069329996334)
-- [Huawei Developer Q&A: Implementing auto-click on HarmonyOS](https://developer.huawei.com/consumer/cn/forum/topic/0204195833936622612)
-- [HarmonyOS 7 accessibility extension has no enable entry](https://developer.huawei.com/consumer/cn/forum/topic/0207229634565939019)
+- [Shizuku 官方文档](https://shizuku.rikka.app/guide/setup/)
+- [Shizuku 原理介绍](https://shizuku.rikka.app/introduction.html)
+- [华为开发者问答：无障碍能力不再对三方开放](https://developer.huawei.com/consumer/cn/forum/topic/0208228069329996334)
+- [华为开发者问答：鸿蒙自动点击实现](https://developer.huawei.com/consumer/cn/forum/topic/0204195833936622612)
+- [HarmonyOS 7 无障碍扩展无启用入口](https://developer.huawei.com/consumer/cn/forum/topic/0207229634565939019)

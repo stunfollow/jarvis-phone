@@ -1,37 +1,37 @@
-# Jarvis System Permission Bridge (sysbridge)
+# Jarvis 系统权限桥（sysbridge）
 
-> Status: Phase 1 launched (2.8.0). The original standalone Phone Bridge App was migrated into Jarvis and is no longer installed separately.
-> Corresponding ticket: `I-20261213-dev.m5-009`
+> 状态：第一期已上线（2.8.0）。原独立 Phone Bridge App 迁移进 Jarvis，不再单独安装。
+> 对应工单：`I-20261213-dev.m5-009`
 
-## Positioning
+## 定位
 
-Jarvis itself holds system permissions (hdcd / uid=2000 shell), but **the Agent only calls narrow tools** and does not get shell directly.
+Jarvis 自己持有系统权限（hdcd / uid=2000 shell），但 **Agent 只通过窄工具调用**，不直接拿 shell。
 
-24/7 persistence of a standalone Phone Bridge is not achievable on HarmonyOS 7; and since Jarvis is the only consumer, it was merged into Jarvis:
+独立 Phone Bridge 的 24 小时常驻在 HarmonyOS 7 上做不到；且只有 Jarvis 一个消费者，因此并入 Jarvis：
 
-- One App, one signing
-- The service runs in the main-process HAR (not a standalone UIAbility; real-world testing shows background UIAbility without a UI gets destroyed by the system)
-- Stays alive with the App's foreground/PiP; wakes on demand when the App is frozen
-- Capabilities are executed server-side by group switch, controlled from the settings page
+- 一个 App、一套签名
+- 服务跑在主进程 HAR（不是独立 UIAbility；实测无界面 UIAbility 后台会被系统销毁）
+- 随 App 前台/PiP 存活；App 冻结时按需唤醒
+- 能力在服务端按分组开关执行，设置页控制
 
-## Modules
+## 模块
 
 ```text
-src/sysbridge-common/   Shared HAR: config, capability keys, status, HTTP client
-src/sysbridge/          Main process HAR: BridgeServer, LocalHdc, files/gallery/read screen/apps/process/logs
-src/entry/              Settings System Tab, SystemBridgeManager, PhoneActions
-src/agentcore/          bootstrap sys_* tools, DeviceBridge /sysbridge/wake
+src/sysbridge-common/   共享 HAR：配置、能力键、状态、HTTP 客户端
+src/sysbridge/          主进程 HAR：BridgeServer、LocalHdc、文件/相册/读屏/应用/进程/日志
+src/entry/              Settings System Tab、SystemBridgeManager、PhoneActions
+src/agentcore/          bootstrap sys_* 工具、DeviceBridge /sysbridge/wake
 ```
 
-## Configuration
+## 配置
 
-`<app filesDir>/sysbridge-config.json` (shared by entry and sysbridge, atomic write):
+`<app filesDir>/sysbridge-config.json`（entry 与 sysbridge 共享，原子写）：
 
 ```json
 {
   "enabled": true,
   "port": 30129,
-  "token": "<32-byte hex, not printed>",
+  "token": "<32 字节 hex，不打印>",
   "caps": {
     "files_read": true,
     "photos_read": true,
@@ -48,17 +48,17 @@ src/agentcore/          bootstrap sys_* tools, DeviceBridge /sysbridge/wake
 }
 ```
 
-- `port` is randomly selected by the service at startup and written back
-- `token` exists only in local configuration and Node environment variables; not written to prompts, not printed
-- `hdcdPort=0` means automatic; can be specified manually for emulator testing
+- `port` 由服务启动时随机选择并写回
+- `token` 只在本机配置和 Node 环境变量里，不写 prompt、不打印
+- `hdcdPort=0` 自动；模拟器测试可手动指定
 
-## HTTP Interface
+## HTTP 接口
 
-Listens only on `127.0.0.1:<port>`; everything except `/v1/status` requires `X-SysBridge-Token`.
+只监听 `127.0.0.1:<port>`，除 `/v1/status` 外都要 `X-SysBridge-Token`。
 
-| Method | Path | Capability |
+| 方法 | 路径 | 能力 |
 |---|---|---|
-| GET | `/v1/status` | No token required; returns module/hdcd/port/capabilities |
+| GET | `/v1/status` | 免 token；返回模块/hdcd/端口/能力 |
 | POST | `/v1/files/list` | files_read |
 | POST | `/v1/files/stat` | files_read |
 | POST | `/v1/files/read` | files_read |
@@ -80,37 +80,37 @@ Listens only on `127.0.0.1:<port>`; everything except `/v1/status` requires `X-S
 | POST | `/v1/control/shutdown` | token |
 | POST | `/v1/control/hdcd-reconnect` | token |
 
-## Agent Tools
+## Agent 工具
 
 `sys_status` / `sys_files` / `sys_photos` / `sys_screen` / `sys_apps` / `sys_process` / `sys_logs`
 
-- Run `sys_status` first to see the module and enabled capabilities
-- Disabled capabilities return `cap_disabled`
-- When a tool call fails, Node requests DeviceBridge `/sysbridge/wake` to bring the service up and retries once
-- Screen operations dump first to find the node, one action at a time; sensitive actions require confirmation first
-- Logs may contain private information; do not write to memory, do not send externally
+- 先 `sys_status` 看模块和已开启能力
+- 关闭的能力返回 `cap_disabled`
+- 工具调用失败时，Node 会请求 DeviceBridge `/sysbridge/wake` 拉起服务并重试一次
+- 屏幕操作先 dump 找节点，一次一个动作；敏感动作先确认
+- 日志可能含隐私，不写记忆、不外发
 
-## Settings Page
+## 设置页
 
-`Settings → System`:
+`Settings → System`：
 
-- Master switch
-- Module/hdcd/port status; start/stop/restart/re-authorize hdcd
-- Capability group switches; all on/off
-- Scenarios: read-only / daily / download / operate / all on
-- Recent call audit (time, path, HTTP status)
-- Boundary explanation
+- 总开关
+- 模块/hdcd/端口状态；启动/停止/重启/重新授权 hdcd
+- 能力分组开关；全部开/关
+- 情景：只读 / 日常 / 下载 / 操作 / 全开
+- 最近调用审计（时间、路径、HTTP 状态）
+- 边界说明
 
-## Verification Limitations
+## 验证限制
 
-- On a real device, **Developer Options → Wireless Debugging** must be enabled; when hdcd only exposes a Unix socket (USB mode), the App cannot connect over TCP, and the status shows "hdcd not connected / all candidate ports unavailable".
-- The emulator's hdcd is `/dev/unix/socket/hdcd`; the App cannot connect over TCP, so the emulator can only verify UI, settings, tool registration, and error codes
-- Real data for files/gallery/read screen/apps/process/logs must be verified on a real device
-- First use of hdcd on a real device pops up "Trust this device"; allow `JARVIS-SYSBRIDGE`
+- 真机需要 **开发者选项 → 无线调试** 开启；hdcd 只暴露 Unix socket（USB 模式）时，App 连不上 TCP，状态会显示「hdcd 未连接 / 候选端口均不可用」。
+- 模拟器 hdcd 是 `/dev/unix/socket/hdcd`，App 连不上 TCP；模拟器只能验 UI、设置、工具注册、错误码
+- 文件/相册/读屏/应用/进程/日志的真实数据必须真机验证
+- 真机首次使用 hdcd 会弹「信任此设备」，需允许 `JARVIS-SYSBRIDGE`
 
-## Security Boundary
+## 安全边界
 
-- Read-only public directories; no writing, no install/uninstall, no clearing data, no unlocking
-- No arbitrary shell endpoint
-- `LocalHdc` is used only inside the sysbridge HAR and is not exported to the Agent
-- The service runs in the main process; process isolation has been abandoned, which is a tradeoff for stable availability on HarmonyOS
+- 只读公共目录；不写、不安装/卸载、不清数据、不解锁
+- 不提供任意 shell 端点
+- `LocalHdc` 只在 sysbridge HAR 内使用，不导出给 Agent
+- 服务在主进程，进程隔离已放弃；这是为了在鸿蒙上稳定可用的取舍
