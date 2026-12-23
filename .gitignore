@@ -17,7 +17,7 @@ src/signing.local.json
 # 系统
 .DS_Store
 
-# 隔离的 Workbench fork（实验用，不并入主仓）
+# 本地实验目录（不并入主仓）
 vendor/
 
 # 嵌套工程的生成物 / 本机 SDK 路径

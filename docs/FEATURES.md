@@ -109,7 +109,7 @@ App 内嵌 Node 运行时（`@fellow99/node-bridge` + `node-runtime`），在应
 - **鉴权**：除本地 Hub 外，所有请求带 `Authorization: Bearer <token>`（同时兼容 `X-Agent-Token`）。App 不保存远端服务器的其他凭据。
 - **断线处理**：SSE 断开或超时后自动对账（拉取服务端消息判断是否已送达），未送达则补发；云端失败可见提示与重试；非连接类错误直接报错。
 - **多 Hub 状态**：`PinnedRef` 以 `hubId|agentId` 区分不同 Hub 的同名 Agent，状态轮询按 Hub 并行请求；本地 Hub 不因 token 为空被跳过。
-- **兼容对象**：任何实现上述 `/agent/*` HTTP+SSE 协议的网关都可以接入（例如电脑端的 Workbench 网关、dashboard-hub 或自建服务）；服务端网关不在本仓库内，需按协议自行部署或使用你已有的服务。
+- **兼容对象**：任何实现上述 `/agent/*` HTTP+SSE 协议的网关都可以接入（例如 [jarvis-backend](https://github.com/stunfollow/jarvis-backend) 或自建服务）；服务端网关不在本仓库内，需按协议自行部署。
 - **安全建议**：跨公网使用时请为 Hub 配置 HTTPS 反向代理或仅通过可信组网（如 Tailscale / 局域网）访问；`network_config.json` 为兼容自建服务默认允许明文 HTTP。
 
 ### 2.2 本地 Agent 可调用的远端工具（扩展点）
