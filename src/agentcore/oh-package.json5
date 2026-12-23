@@ -1,0 +1,13 @@
+{
+  "name": "agentcore",
+  "version": "1.1.0",
+  "description": "可复用的鸿蒙本地 Agent 内核（Node 运行时 + Hub 协议 + 工具/技能包 + 设置面板）",
+  "main": "Index.ets",
+  "author": "jarvis-phone contributors",
+  "license": "MIT",
+  "dependencies": {
+    "@fellow99/node-bridge": "0.2.0",
+    "@fellow99/node-runtime": "26.13.0",
+    "sysbridge": "file:../sysbridge"
+  }
+}

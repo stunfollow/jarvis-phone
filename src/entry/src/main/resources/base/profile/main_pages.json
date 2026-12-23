@@ -1,0 +1,12 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/Chat",
+    "pages/Settings",
+    "pages/M0",
+    "pages/Voice",
+    "pages/Terminal",
+    "pages/VoiceprintTest",
+    "pages/WakeWordTest"
+  ]
+}

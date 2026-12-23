@@ -1,0 +1,7 @@
+{
+  "module": {
+    "name": "sysbridge_common",
+    "type": "har",
+    "deviceTypes": ["phone", "tablet"]
+  }
+}

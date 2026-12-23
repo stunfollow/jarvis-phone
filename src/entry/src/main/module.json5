@@ -1,0 +1,144 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:icon_v2",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:icon_v2",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "launchType": "singleton",
+        "backgroundModes": ["audioRecording", "audioPlayback", "dataTransfer"],
+        "skills": [
+          {
+            "entities": ["entity.system.home"],
+            "actions": ["action.system.home"]
+          },
+          {
+            "actions": ["ohos.want.action.sendData"],
+            "uris": [
+              { "scheme": "*", "utd": "general.text", "maxFileSupported": 1 },
+              { "scheme": "file", "utd": "general.file", "maxFileSupported": 10 }
+            ]
+          }
+        ],
+        "metadata": [
+          {
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
+          }
+        ]
+      },
+      {
+        "name": "VoiceAbility",
+        "srcEntry": "./ets/entryability/VoiceAbility.ets",
+        "description": "$string:VoiceAbility_desc",
+        "icon": "$media:icon_v2",
+        "label": "$string:VoiceAbility_label",
+        "startWindowIcon": "$media:spacer",
+        "startWindowBackground": "$color:transparent",
+        "exported": true,
+        "launchType": "singleton",
+        "backgroundModes": ["audioRecording", "audioPlayback"]
+      }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "VoiceFormAbility",
+        "srcEntry": "./ets/voiceform/VoiceFormAbility.ets",
+        "description": "$string:VoiceFormAbility_desc",
+        "icon": "$media:icon_v2",
+        "label": "$string:VoiceFormAbility_label",
+        "type": "form",
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
+      },
+      {
+        "name": "JarvisAccessibilityAbility",
+        "srcEntry": "./ets/accessibility/JarvisAccessibilityAbility.ets",
+        "description": "$string:a11y_desc",
+        "icon": "$media:icon_v2",
+        "label": "$string:a11y_label",
+        "type": "accessibility",
+        "exported": true,
+        "metadata": [
+          {
+            "name": "ohos.accessibleability",
+            "resource": "$profile:accessibility_config"
+          }
+        ]
+      }
+    ],
+    "requestPermissions": [      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_NETWORK_INFO" },
+      {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:mic_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility", "VoiceAbility"],
+          "when": "inuse"
+        }
+      },
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
+      { "name": "ohos.permission.USE_BLUETOOTH" },
+      {
+        "name": "ohos.permission.APPROXIMATELY_LOCATION",
+        "reason": "$string:location_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.LOCATION",
+        "reason": "$string:location_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.CUSTOM_SCREEN_CAPTURE",
+        "reason": "$string:screen_capture_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY",
+        "reason": "$string:download_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      }
+    ],
+    "metadata": [
+      // Wear Engine 手机侧：AGC「项目设置 > 常规 > 应用」的 Client ID
+      {
+        "name": "client_id",
+        "value": "REPLACE_WITH_YOUR_AGC_CLIENT_ID"
+      },
+      {
+        "name": "ohos.network.config",
+        "resource": "$profile:network_config"
+      }
+    ]
+  }
+}

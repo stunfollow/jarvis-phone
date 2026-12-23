@@ -1,0 +1,80 @@
+{
+  "app": {
+    // 本文件提交到仓库；本机签名材料放在 signing.local.json（已 gitignore），
+    // build.sh 会自动注入并在构建后还原。新 App 必须用 DevEco 自动签名，
+    // 不准复用其它 App 的证书（bundleName 相同即同一个 App）。
+    "products": [
+      {
+        "name": "default",
+        "runtimeOS": "HarmonyOS",
+        "compatibleSdkVersion": "26.0.0",
+        "targetSdkVersion": "26.0.0",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ],
+
+  },
+  "modules": [
+    {
+      "name": "agentcore",
+      "srcPath": "./agentcore",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sysbridge_common",
+      "srcPath": "./sysbridge-common",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sysbridge",
+      "srcPath": "./sysbridge",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

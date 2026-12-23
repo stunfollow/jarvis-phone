@@ -1,0 +1,32 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "voice",
+      "label": "$string:shortcut_voice",
+      "icon": "$media:icon",
+      "wants": [
+        {
+          "bundleName": "com.ronnie.jarvisphone",
+          "moduleName": "entry",
+          "abilityName": "VoiceAbility"
+        }
+      ]
+    },
+    {
+      "shortcutId": "pip",
+      "label": "$string:shortcut_pip",
+      "icon": "$media:ic_pip_shortcut",
+      "wants": [
+        {
+          "bundleName": "com.ronnie.jarvisphone",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "open": "chat",
+            "pip": "1"
+          }
+        }
+      ]
+    }
+  ]
+}

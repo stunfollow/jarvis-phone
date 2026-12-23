@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "JARVIS 鸿蒙手机版主模块",
+  "main": "",
+  "author": "jarvis-phone contributors",
+  "license": "MIT",
+  "dependencies": { "agentcore": "file:../agentcore", "sysbridge-common": "file:../sysbridge-common", "sysbridge": "file:../sysbridge", "sherpa_onnx": "^1.13.3" }
+}

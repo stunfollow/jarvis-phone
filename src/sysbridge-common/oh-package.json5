@@ -1,0 +1,9 @@
+{
+  "name": "sysbridge-common",
+  "version": "1.0.0",
+  "description": "Jarvis 系统权限桥共享配置与客户端",
+  "main": "Index.ets",
+  "author": "jarvis-phone contributors",
+  "license": "MIT",
+  "dependencies": {}
+}

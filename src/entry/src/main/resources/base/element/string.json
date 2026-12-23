@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "JARVIS 鸿蒙手机版"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "JARVIS 主界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "JARVIS"
+    },
+    {
+      "name": "VoiceAbility_desc",
+      "value": "JARVIS 语音开关"
+    },
+    {
+      "name": "VoiceAbility_label",
+      "value": "JARVIS 语音"
+    },
+    {
+      "name": "mic_reason",
+      "value": "用于把你的语音指令转成文字，发送给 JARVIS"
+    },
+    {
+      "name": "location_reason",
+      "value": "用于让本地 Agent 读取当前位置，提供天气、出行等只读信息"
+    },
+    {
+      "name": "screen_capture_reason",
+      "value": "用于在主人明确要求时截取当前屏幕，交给本地 Agent 查看"
+    },
+    {
+      "name": "download_reason",
+      "value": "用于让本地 Agent 读取和修改系统下载目录里的文件"
+    },
+    {
+      "name": "shortcut_voice",
+      "value": "语音"
+    },
+    {
+      "name": "VoiceFormAbility_desc",
+      "value": "JARVIS 语音卡片"
+    },
+    {
+      "name": "VoiceFormAbility_label",
+      "value": "JARVIS 卡片"
+    },
+    {
+      "name": "shortcut_chat",
+      "value": "聊天"
+    },
+    {
+      "name": "shortcut_pip",
+      "value": "小窗"
+    },
+    {
+      "name": "a11y_label",
+      "value": "JARVIS 屏幕助手"
+    },
+    {
+      "name": "a11y_desc",
+      "value": "让 JARVIS 读取屏幕内容，并代你点按界面按钮"
+    }
+  ]
+}

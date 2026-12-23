@@ -1,0 +1,48 @@
+# 构建产物
+src/build/
+src/entry/build/
+src/agentcore/build/
+src/sysbridge/build/
+src/sysbridge-common/build/
+src/oh_modules/
+src/.hvigor/
+src/.idea/
+node_modules/
+
+# 本机签名材料，不提交
+signing.local.json
+src/signing.local.json
+.build-profile.local.bak
+
+# 系统
+.DS_Store
+
+# 隔离的 Workbench fork（实验用，不并入主仓）
+vendor/
+
+# 嵌套工程的生成物 / 本机 SDK 路径
+**/.hvigor/
+**/.preview/
+**/oh_modules/
+src/local.properties
+
+# agentcore 构建产物
+src/agentcore/build/
+
+# 历史备份（不进仓库）
+backup-*/
+
+# 本机构建脚本生成的 SDK 镜像（指向本机命令行工具）
+tools/sdk/
+
+# 本地签名/凭据
+*.p12
+*.p7b
+*.cer
+*.jks
+*.keystore
+.env
+
+# 本机手表 AGC 标识，不提交
+wear.local.json
+.wear.local.bak/

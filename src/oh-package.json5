@@ -1,0 +1,10 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "jarvis-phone",
+  "version": "0.1.0",
+  "description": "JARVIS 鸿蒙手机版",
+  "main": "",
+  "author": "jarvis-phone contributors",
+  "license": "MIT",
+  "dependencies": {}
+}

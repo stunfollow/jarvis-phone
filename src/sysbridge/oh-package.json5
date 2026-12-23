@@ -1,0 +1,11 @@
+{
+  "name": "sysbridge",
+  "version": "1.0.0",
+  "description": "Jarvis 系统权限桥模块（主进程 HAR）",
+  "main": "Index.ets",
+  "author": "jarvis-phone contributors",
+  "license": "MIT",
+  "dependencies": {
+    "sysbridge-common": "file:../sysbridge-common"
+  }
+}

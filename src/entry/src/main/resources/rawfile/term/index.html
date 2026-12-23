@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="stylesheet" href="xterm.css" />
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #0B0D12; overflow: hidden;
+    /* 关掉浏览器自带的触摸滚动/回弹：滚动完全交给 app.js，
+       否则原生滚 .xterm-viewport 会和发往 PTY 的滚轮事件叠加，又卡又飘 */
+    overscroll-behavior: none;
+  }
+  #term { position: absolute; inset: 0; padding: var(--pt, 8px) 4px var(--pb, 8px) 8px; touch-action: none; }
+  /* 整个终端区域禁止原生手势滚动 */
+  #term, #term .xterm, #term .xterm-viewport, #term .xterm-screen, #term .xterm-screen canvas {
+    touch-action: none;
+  }
+  .xterm .xterm-viewport { background: transparent !important; }
+  /* 尽量用文字形态渲染符号，别让小圆点之类的变成彩色 emoji */
+  .xterm { font-variant-emoji: text; }
+</style>
+</head>
+<body>
+<div id="term"></div>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

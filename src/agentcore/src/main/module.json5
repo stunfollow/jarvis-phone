@@ -1,0 +1,7 @@
+{
+  "module": {
+    "name": "agentcore",
+    "type": "har",
+    "deviceTypes": ["phone", "tablet"]
+  }
+}
