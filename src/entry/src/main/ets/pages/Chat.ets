@@ -363,6 +363,8 @@ interface AgentSession {
   stream: StreamToken | null;
   // 这一轮正在发的原文：回前台对账用，服务端没收到就补发
   pendingText: string;
+  // 这一轮请求的幂等 id：失败重试时复用，服务端按它去重，避免重复落库/重复执行
+  pendingMsgId: string;
   // SSE 在后台断了：改成轮询等结果，别让 sending 卡死
   streamDead: boolean;
   // 发送失败/超时：保留 pendingText，界面给可见提示和重试入口
@@ -555,6 +557,7 @@ struct Chat {
         queue: this.queue.slice(),
         stream: this.stream,
         pendingText: '',
+        pendingMsgId: '',
         streamDead: false,
         sendFailed: false
       };
@@ -1226,6 +1229,8 @@ struct Chat {
 
   private async switchAgent(a: HubAgent): Promise<void> {
     this.showAgents = false;
+    this.lastStatusAt = 0;
+    this.refreshAgentStatus();
     if (!this.hub) {
       return;
     }
@@ -1276,6 +1281,7 @@ struct Chat {
         queue: [],
         stream: null,
         pendingText: '',
+        pendingMsgId: '',
         streamDead: false,
         sendFailed: false
       };
@@ -1487,6 +1493,16 @@ struct Chat {
     return `${r.hubId}|${r.agent.id}`;
   }
 
+  // 本 App 正在跑这个 Agent 的一轮（切换 Agent 后旧会话的流仍在跑）：不用等服务端轮询
+  private isRefLocalSending(r: PinnedRef): boolean {
+    for (const s of this.agentSessions.values()) {
+      if (s.hubId === r.hubId && s.agentId === r.agent.id && s.sending) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private isRefWorking(r: PinnedRef): boolean {
     if (r.agent.online === false) {
       return false;
@@ -1494,8 +1510,49 @@ struct Chat {
     if (this.workingKeys.indexOf(this.refKey(r)) >= 0) {
       return true;
     }
+    if (this.isRefLocalSending(r)) {
+      return true;
+    }
     // 当前 Agent 正在发消息：不用等轮询
     return this.isRefCurrent(r) && this.sending;
+  }
+
+  private newClientMsgId(): string {
+    return `c${Date.now().toString(36)}-${Math.floor(Math.random() * 1000000).toString(36)}`;
+  }
+
+  // 闪烁计时器按「有没有任何 Agent 在工作中」开关，包括本 App 正在跑但已切走的会话
+  private syncBlink(): void {
+    let active: boolean = this.workingKeys.length > 0;
+    if (!active) {
+      for (const s of this.agentSessions.values()) {
+        if (s.sending) {
+          active = true;
+          break;
+        }
+      }
+    }
+    this.updateBlink(active);
+  }
+
+  // 按 id / 别名 / 名字把服务端 Agent 对到 pin 的 Agent 上（旧保存的 id 可能和服务端当前 id 不一致）
+  private findAgentForRef(list: HubAgent[], r: PinnedRef): HubAgent | null {
+    const id: string = r.agent.id;
+    const name: string = r.agent.name || id;
+    for (const a of list) {
+      if (a.id === id) {
+        return a;
+      }
+    }
+    for (const a of list) {
+      if (a.aliases && (a.aliases.indexOf(id) >= 0 || a.aliases.indexOf(name) >= 0)) {
+        return a;
+      }
+      if (a.name && (a.name === id || a.name === name)) {
+        return a;
+      }
+    }
+    return null;
   }
 
   private isRefDone(r: PinnedRef): boolean {
@@ -1614,6 +1671,30 @@ struct Chat {
         }
         this.prevWorking.set(key, w);
       }
+      // 精确 id 对不上的 pin（旧保存的 id / 别名）：按别名或名字兜底匹配，状态记到 pin 自己的 key 上
+      for (const r of this.pinned) {
+        if (r.hubId !== h.id) {
+          continue;
+        }
+        const key: string = this.refKey(r);
+        if (seen.indexOf(key) >= 0) {
+          continue;
+        }
+        const a: HubAgent | null = this.findAgentForRef(list, r);
+        if (!a) {
+          continue;
+        }
+        const w: boolean = a.working === true;
+        if (w) {
+          working.push(key);
+        }
+        const prev: boolean | undefined = this.prevWorking.get(key);
+        if (prev === true && !w && done.indexOf(key) < 0) {
+          done.push(key);
+          this.notifyAgentDone(h.name, a.name || a.id);
+        }
+        this.prevWorking.set(key, w);
+      }
     }
     for (const key of this.workingKeys) {
       if (seen.indexOf(key) < 0 && working.indexOf(key) < 0) {
@@ -1623,7 +1704,7 @@ struct Chat {
     this.workingKeys = working;
     this.doneKeys = done;
     // 没有 Agent 在跑就停掉 500ms 闪烁计时器
-    this.updateBlink(working.length > 0);
+    this.syncBlink();
   }
 
   // Agent 跑完发系统通知；只在 App 不在前台时发，前台有橙点就够了
@@ -1861,8 +1942,10 @@ struct Chat {
 
   // 点跨 Hub 的芯片：立即切到该 Agent 的独立状态，不打断它后台运行
   private async switchToRef(r: PinnedRef): Promise<void> {
-    // 点开这个 Agent：清掉「完成未看」的橙点
+    // 点开这个 Agent：清掉「完成未看」的橙点；顺手刷新一次各 Agent 工作状态
     this.clearDone(r);
+    this.lastStatusAt = 0;
+    this.refreshAgentStatus();
     // 先把当前 Agent 的页面状态存起来（包括还在跑的 stream）
     this.saveActiveSession();
     const s: AppSettings = settingsStore.get();
@@ -1913,6 +1996,7 @@ struct Chat {
       queue: [],
       stream: null,
       pendingText: '',
+      pendingMsgId: '',
       streamDead: false,
       sendFailed: false
     };
@@ -2327,7 +2411,7 @@ struct Chat {
       return;
     }
     this.statusLine = '';
-    this.dispatchFor(sess, text, true);
+    this.dispatchFor(sess, text, true, sess.pendingMsgId);
   }
 
   // 断流后按服务端实际状态收尾：没送达就补发，跑完就收尾，还在跑就继续盯
@@ -2343,13 +2427,14 @@ struct Chat {
     // 服务端可能给消息加了文件工作区前缀，用「结尾匹配」判断是不是同一条
     const delivered: boolean = pendingTrim.length === 0 || lastUser.endsWith(pendingTrim);
     if (!delivered) {
-      // Hub 根本没收到：请求没发出去，清掉卡住的状态原样补发
+      // Hub 根本没收到：请求没发出去，清掉卡住的状态原样补发（沿用同一幂等 id）
       const text: string = sess.pendingText;
+      const msgId: string = sess.pendingMsgId;
       this.abortSending(sess);
       if (this.activeKey === sess.key) {
         this.statusLine = '发送未送达，正在补发…';
       }
-      await this.dispatchFor(sess, text, true);
+      await this.dispatchFor(sess, text, true, msgId);
       return;
     }
     const working: boolean = await this.agentWorking(hub, sess.agentId);
@@ -2396,6 +2481,7 @@ struct Chat {
     sess.partial = '';
     sess.streamDead = false;
     sess.pendingText = '';
+    sess.pendingMsgId = '';
     sess.sendFailed = false;
     if (this.activeKey === sess.key) {
       this.sending = false;
@@ -2403,6 +2489,7 @@ struct Chat {
       this.stream = null;
       this.sendRetry = false;
     }
+    this.syncBlink();
     this.stopChatBackgroundIfIdle();
   }
 
@@ -2420,6 +2507,7 @@ struct Chat {
       this.stream = null;
       this.sendRetry = true;
     }
+    this.syncBlink();
     this.notifySessionDone(sess, `出错：${message}`);
     this.stopChatBackgroundIfIdle();
   }
@@ -3037,7 +3125,7 @@ struct Chat {
     await this.dispatchFor(sess, text);
   }
 
-  private async dispatchFor(sess: AgentSession, text: string, skipEcho: boolean = false): Promise<void> {
+  private async dispatchFor(sess: AgentSession, text: string, skipEcho: boolean = false, clientMsgId: string = ''): Promise<void> {
     const hub: HubConfig | null = this.hub;
     if (!hub || sess.sending) {
       return;
@@ -3065,6 +3153,7 @@ struct Chat {
     sess.sending = true;
     sess.partial = '';
     sess.pendingText = text;
+    sess.pendingMsgId = clientMsgId.length > 0 ? clientMsgId : this.newClientMsgId();
     sess.streamDead = false;
     sess.sendFailed = false;
     if (this.activeKey === sess.key) {
@@ -3073,6 +3162,7 @@ struct Chat {
       this.sendRetry = false;
       this.statusLine = '';
     }
+    this.syncBlink();
     this.startChatBackground();
     const userMsg: HubMessage = {
       id: `u${Date.now()}`,
@@ -3146,6 +3236,7 @@ struct Chat {
         sess.sending = false;
         sess.stream = null;
         sess.pendingText = '';
+        sess.pendingMsgId = '';
         sess.streamDead = false;
         sess.sendFailed = false;
         if (this.activeKey === key) {
@@ -3160,6 +3251,7 @@ struct Chat {
           this.refreshOutbox();
           this.followBottom();
         }
+        this.syncBlink();
         this.notifySessionDone(sess, replyText.length > 0 ? replyText : '回答完成');
         this.pumpQueueFor(sess);
         this.stopChatBackgroundIfIdle();
@@ -3196,7 +3288,7 @@ struct Chat {
         }
         this.failSend(sess, key, message);
       }
-    }, this.effort);
+    }, this.effort, sess.pendingMsgId);
     sess.stream = token;
     if (this.activeKey === key) {
       this.stream = token;
@@ -3286,6 +3378,8 @@ struct Chat {
     }
     sess.partial = '';
     sess.sending = false;
+    sess.pendingText = '';
+    sess.pendingMsgId = '';
     sess.queue = [];
     this.messages = sess.messages;
     this.partial = '';
@@ -3294,6 +3388,7 @@ struct Chat {
     this.queue = [];
     this.escAt = 0;
     this.statusLine = '已停止';
+    this.syncBlink();
     this.stopChatBackgroundIfIdle();
     this.scrollBottom();
     if (hub && id.length > 0) {

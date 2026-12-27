@@ -34,6 +34,7 @@ export interface HubAgent {
   online?: boolean; // 远端 Agent 掉线时为 false；本机 Agent 恒为 true
   remote?: boolean; // 是否远端（LAN bridge）Agent
   working?: boolean; // 是否正在跑一轮（顶部芯片绿点）
+  aliases?: string[]; // Agent 别名（旧 id / phone_id 等），用于按别名匹配工作状态
 }
 
 export interface LocalModelOption {
@@ -141,6 +142,7 @@ interface ConversationPatch {
 interface SendBody {
   text: string;
   effort?: string;
+  clientMsgId?: string;
 }
 
 // hub 的文件工作区：inbox 手机传上去，outbox 是给手机下载的
@@ -216,10 +218,14 @@ function base(hub: HubConfig): string {
   return hub.baseUrl.replace(/\/+$/, '');
 }
 
-function sendBody(text: string, effort: string): SendBody {
+function sendBody(text: string, effort: string, clientMsgId: string = ''): SendBody {
   const body: SendBody = { text: text };
   if (effort) {
     body.effort = effort;
+  }
+  // 幂等 id：重试同一条 prompt 时复用同一个 id，服务端据此不重复落库/重复执行
+  if (clientMsgId) {
+    body.clientMsgId = clientMsgId;
   }
   return body;
 }
@@ -455,7 +461,7 @@ export class HubClient {
   }
 
   // 发消息并按 SSE 流式回调。返回可取消的 token。
-  streamSend(hub: HubConfig, convId: string, text: string, handlers: StreamHandlers, effort: string = ''): StreamToken {
+  streamSend(hub: HubConfig, convId: string, text: string, handlers: StreamHandlers, effort: string = '', clientMsgId: string = ''): StreamToken {
     const token = new StreamToken();
     const request = http.createHttp();
     token.attach(() => {
@@ -539,7 +545,7 @@ export class HubClient {
     const options: http.HttpRequestOptions = {
       method: http.RequestMethod.POST,
       header: authHeaders(hub, 'text/event-stream'),
-      extraData: JSON.stringify(sendBody(text, effort)),
+      extraData: JSON.stringify(sendBody(text, effort, clientMsgId)),
       connectTimeout: 8000,
       readTimeout: 180000,
       expectDataType: http.HttpDataType.STRING

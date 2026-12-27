@@ -738,7 +738,14 @@ function loadSession(id) {
         }
       } else if (ev.t === 'title') { s.title = ev.title || s.title; }
       else if (ev.t === 'usage') { s.lastPromptTokens = ev.prompt || 0; }
+      else if (ev.t === 'truncate') {
+        // 失败重试时把未完成的一轮截回去，复用同一条用户消息，不重复落库
+        const keep = Math.max(0, Math.min(Number(ev.len) || 0, s.messages.length));
+        s.messages.length = keep;
+        if (s.contextStart > keep) { s.contextStart = keep; }
+      }
     }
+    s.turns = s.messages.filter(function (m) { return m.role === 'user'; }).length;
     if (s.contextStart > s.messages.length) { s.contextStart = s.messages.length; }
     try { s.updatedAt = fs.statSync(p).mtimeMs || Date.now(); } catch (e) { /* ignore */ }
     return s;
@@ -4326,9 +4333,15 @@ async function postChat(c, agentId, messages, withTools, maxTokens, effortOverri
 }
 
 // ── agent 循环 ──────────────────────────────────────────────────────────────
-async function runAgent(c, session, userText, steps, onTool, onStatus) {
-  pushMsg(session, { role: 'user', content: userText });
-  session.turns = (session.turns || 0) + 1;
+async function runAgent(c, session, userText, steps, onTool, onStatus, opts) {
+  const o = opts || {};
+  if (!o.skipPush) {
+    const um = { role: 'user', content: userText };
+    // 幂等 id 随消息落盘，重试同一条消息时服务端能认出来
+    if (o.clientMsgId) { um.clientMsgId = o.clientMsgId; }
+    pushMsg(session, um);
+    session.turns = (session.turns || 0) + 1;
+  }
   if (session.title === '新会话') { session.title = userText.slice(0, 24); }
   session.lastPromptTokens = session.lastPromptTokens || 0;
   resetRepeat(session.id);
@@ -4526,6 +4539,8 @@ function configView(c) {
 }
 
 const working = new Set();
+// 正在跑的会话 → 当前这一轮的 clientMsgId（同一条消息重复请求时不重复执行）
+const inflightMsg = new Map();
 
 function hubConv(s) {
   const name = (loadConfig().agents[s.agent] || {}).name || s.agent;
@@ -4585,6 +4600,38 @@ function hubListDir(dir) {
 }
 function safeHubFileName(name) {
   return String(name || '').replace(/[\\/]/g, '_').replace(/^\.+/, '_').slice(0, 180);
+}
+
+// 按幂等 id 找之前发过的用户消息；completed=true 表示这一轮已成功产出答案
+function findClientMsg(s, cid) {
+  if (!s || !cid) { return null; }
+  let idx = -1;
+  for (let i = s.messages.length - 1; i >= 0; i--) {
+    const m = s.messages[i];
+    if (m.role === 'user' && m.clientMsgId === cid) { idx = i; break; }
+  }
+  if (idx < 0) { return null; }
+  let completed = false;
+  let answer = '';
+  for (let k = idx + 1; k < s.messages.length; k++) {
+    const m = s.messages[k];
+    if (m.role === 'assistant' && !(m.tool_calls && m.tool_calls.length)) {
+      completed = true;
+      answer = String(m.content || '');
+    } else {
+      completed = false;
+    }
+  }
+  return { index: idx, completed: completed, answer: answer };
+}
+
+// 把会话消息截到 keepLen 条（rollout 只追加，用 truncate 事件表达截断）
+function truncateSession(s, keepLen) {
+  const n = Math.max(0, Math.min(keepLen, s.messages.length));
+  if (n >= s.messages.length) { return; }
+  s.messages = s.messages.slice(0, n);
+  s.turns = s.messages.filter(function (m) { return m.role === 'user'; }).length;
+  appendEvent(s.id, { t: 'truncate', len: n });
 }
 
 async function handleAgentApi(req, res, u, c, currentAgent) {
@@ -4659,22 +4706,61 @@ async function handleAgentApi(req, res, u, c, currentAgent) {
       const frame = function (event, obj) {
         try { res.write('event: ' + event + '\ndata: ' + JSON.stringify(obj) + '\n\n'); } catch (e) { /* ignore */ }
       };
-      working.add(s.agent);
+      const clientMsgId = String(body.clientMsgId || '').trim().slice(0, 120);
+      const replayDone = function (answer) {
+        if (answer) { frame('delta', { text: answer }); }
+        frame('done', {});
+        try { res.end(); } catch (e) { /* ignore */ }
+      };
+      let sess = s;
+      let skipPush = false;
+      let userText = text;
+      if (clientMsgId) {
+        // 同一条消息还在跑：等它结束，不重复执行
+        if (inflightMsg.get(sess.id) === clientMsgId) {
+          let waited = 0;
+          while (inflightMsg.get(sess.id) === clientMsgId && waited < 150000) {
+            await new Promise(function (r) { setTimeout(r, 500); });
+            waited += 500;
+          }
+          if (inflightMsg.get(sess.id) === clientMsgId) {
+            frame('error', { message: '这条消息仍在处理中，请稍候再试' });
+            try { res.end(); } catch (e) { /* ignore */ }
+            return;
+          }
+          sess = loadSession(sess.id) || sess;
+        }
+        const row = findClientMsg(sess, clientMsgId);
+        if (row) {
+          // 之前已经成功跑完：直接回放答案，不触发第二次执行
+          if (row.completed) {
+            replayDone(row.answer);
+            return;
+          }
+          // 之前到达过但失败了：截回这条用户消息（保留原文），复用重跑，不再追加重复 prompt
+          truncateSession(sess, row.index + 1);
+          skipPush = true;
+          userText = String(sess.messages[row.index].content || text);
+        }
+      }
+      working.add(sess.agent);
+      if (clientMsgId) { inflightMsg.set(sess.id, clientMsgId); }
       const steps = [];
       try {
-        const answer = await runAgent(c, s, text, steps, function (name, detail) {
+        const answer = await runAgent(c, sess, userText, steps, function (name, detail) {
           frame('tool', { name: name, detail: detail });
         }, function (statusText) {
           frame('status', { text: statusText });
-        });
-        saveSession(s);
+        }, { clientMsgId: clientMsgId, skipPush: skipPush });
+        saveSession(sess);
         frame('delta', { text: answer });
         frame('done', {});
       } catch (e) {
-        saveSession(s);
+        saveSession(sess);
         frame('error', { message: String(e && e.message ? e.message : e) });
       }
-      working.delete(s.agent);
+      if (clientMsgId && inflightMsg.get(sess.id) === clientMsgId) { inflightMsg.delete(sess.id); }
+      working.delete(sess.agent);
       try { res.end(); } catch (e) { /* ignore */ }
       return;
     }
