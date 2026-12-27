@@ -948,7 +948,16 @@ function buildMessages(c, session) {
   const out = [{ role: 'system', content: systemPrompt(c, session.agent) }];
   if (session.summary) { out.push({ role: 'system', content: SUMMARY_PREFIX + '\n' + session.summary }); }
   const start = Number(session.contextStart) > 0 ? Number(session.contextStart) : 0;
-  return out.concat(session.messages.slice(start));
+  // clientMsgId 只用于服务端幂等去重，不能带进模型请求体（严格接口会报 400 unknown field）
+  const msgs = session.messages.slice(start).map(function (m) {
+    if (m && m.role === 'user' && m.clientMsgId !== undefined) {
+      const c2 = {};
+      for (const k of Object.keys(m)) { if (k !== 'clientMsgId') { c2[k] = m[k]; } }
+      return c2;
+    }
+    return m;
+  });
+  return out.concat(msgs);
 }
 function transcript(messages, maxChars) {
   const out = [];

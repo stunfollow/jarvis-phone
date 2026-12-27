@@ -5,7 +5,7 @@ JARVIS mobile version: a native HarmonyOS (ArkTS / ArkUI) personal assistant App
 Related repositories: [jarvis-backend](https://github.com/stunfollow/jarvis-backend) (desktop / server-side Hub gateway and remote lan-agent) · [jarvis-watch](https://github.com/stunfollow/jarvis-watch) (watch App) · [Jarvis-mac](https://github.com/stunfollow/Jarvis-mac) (macOS desktop version)
 
 - bundleName: `com.ronnie.jarvisphone`
-- Current version: **3.0.1**
+- Current version: **3.0.2**
 - Form: HarmonyOS 7 / API 26 native application, portrait mobile
 
 ## Feature Overview
