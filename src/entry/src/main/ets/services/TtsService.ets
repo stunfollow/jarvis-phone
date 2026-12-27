@@ -90,11 +90,11 @@ export class TtsService {
       },
       onComplete: (requestId: string, response: textToSpeech.CompleteResponse) => {
         this.log('tts.complete', `${requestId} type=${response.type}`);
-        if (response.type === 1) {
-          this.current = '';
-          this.busy = false;
-          this.pump();
-        }
+        // 只要引擎回调「本轮完成」就清忙态并继续队列：车机/蓝牙路由下 type 不一定是 1，
+        // 卡在 busy 会让状态永远停在 speaking，后续语音不再被处理
+        this.current = '';
+        this.busy = false;
+        this.pump();
       },
       onStop: (requestId: string, response: textToSpeech.StopResponse) => {
         this.log('tts.stop', `${requestId} type=${response.type}`);

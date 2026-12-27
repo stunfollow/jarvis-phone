@@ -3,6 +3,7 @@ import common from '@ohos.app.ability.common';
 import { abilityAccessCtrl, Permissions, Want, wantAgent } from '@kit.AbilityKit';
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
 import hilog from '@ohos.hilog';
+import fs from '@ohos.file.fs';
 import { AsrService } from './AsrService';
 import { TtsService } from './TtsService';
 import { voiceprintGate } from './VoiceprintGate';
@@ -526,6 +527,37 @@ class VoicePipeline {
 
   private log(tag: string, detail: string): void {
     hilog.info(0x0000, TAG, '%{public}s %{public}s', tag, detail);
+    this.logToFile(tag, detail);
+  }
+
+  // 语音链路日志同时落盘（app files/voice-pipeline.log，超过 1MB 轮转一份 .prev）：
+  // 车内失声等只在车上复现的问题，下次上车前不用连电脑抓 hilog，事后直接取文件。
+  private logToFile(tag: string, detail: string): void {
+    if (!this.ctx) {
+      return;
+    }
+    try {
+      const d = new Date();
+      const p2 = (n: number): string => n < 10 ? `0${n}` : `${n}`;
+      const p3 = (n: number): string => n < 10 ? `00${n}` : (n < 100 ? `0${n}` : `${n}`);
+      const ts: string = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}.${p3(d.getMilliseconds())}`;
+      const file: string = `${this.ctx.filesDir}/voice-pipeline.log`;
+      try {
+        const st = fs.statSync(file);
+        if (st.size > 1024 * 1024) {
+          const prev: string = `${file}.prev`;
+          try { fs.unlinkSync(prev); } catch (e) { /* ignore */ }
+          fs.renameSync(file, prev);
+        }
+      } catch (e) {
+        // 文件还不存在
+      }
+      const f = fs.openSync(file, fs.OpenMode.APPEND | fs.OpenMode.CREATE);
+      fs.writeSync(f.fd, `${ts} ${tag} ${detail}\n`);
+      fs.closeSync(f);
+    } catch (e) {
+      // 写日志失败不影响语音主链路
+    }
   }
 
   private state(): string {

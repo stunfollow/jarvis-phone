@@ -918,6 +918,9 @@ export class AsrService {
       await this.ensureEngine();
     }
     await this.ensureCapture();
+    // 每轮开始识别前重新钉一次输入设备：车机 TTS 播报/音频路由切换后，
+    // 系统可能把默认录音输入切到取不到声音的车机通道；手机麦档/非耳机自动档要拉回内置麦。
+    await this.pinInputDevice();
     this.running = true;
     this.ready = false;
     this.startedAt = Date.now();
