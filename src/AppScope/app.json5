@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.ronnie.jarvisphone",
     "vendor": "jarvis-phone",
-    "versionCode": 3000002,
-    "versionName": "3.0.2",
+    "versionCode": 3000003,
+    "versionName": "3.0.3",
     "icon": "$media:app_icon_v2",
     "label": "$string:app_name"
   }

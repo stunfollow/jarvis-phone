@@ -944,20 +944,56 @@ function estTokens(messages) {
   for (let i = 0; i < messages.length; i++) { chars += msgChars(messages[i]); }
   return Math.ceil(chars / 1.1);
 }
+// 只保留模型接口认识的字段：clientMsgId 等本地标记不能带进请求体（严格 Provider 会报 400）
+function cleanModelMsg(m) {
+  if (!m) { return m; }
+  if (m.role === 'assistant') {
+    const o = { role: 'assistant', content: (m.content === undefined || m.content === null) ? '' : m.content };
+    if (m.tool_calls && m.tool_calls.length) { o.tool_calls = m.tool_calls; }
+    return o;
+  }
+  if (m.role === 'tool') {
+    return { role: 'tool', tool_call_id: m.tool_call_id, content: String(m.content === undefined || m.content === null ? '' : m.content) };
+  }
+  return { role: m.role, content: m.content };
+}
+
+// 修复历史里不合法的 tool_calls 配对：assistant(tool_calls) 后必须紧跟每个 tool_call_id 的 tool 消息，
+// 否则 Provider 会直接返回 HTTP 400（中断重试/并发消息可能留下悬空 tool_calls）
+function sanitizeModelMessages(list) {
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m) { continue; }
+    if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length) {
+      const ids = [];
+      for (const tc of m.tool_calls) { if (tc && tc.id) { ids.push(String(tc.id)); } }
+      const results = [];
+      let j = i + 1;
+      while (j < list.length && list[j] && list[j].role === 'tool') { results.push(list[j]); j++; }
+      out.push(cleanModelMsg(m));
+      for (const id of ids) {
+        let found = null;
+        for (const r of results) { if (String(r.tool_call_id || '') === id) { found = r; break; } }
+        out.push(found ? cleanModelMsg(found) : { role: 'tool', tool_call_id: id, content: '（工具结果缺失：上一次执行被中断）' });
+      }
+      // 不属于当前 tool_calls 的散落 tool 结果跳过
+      i = j - 1;
+    } else if (m.role === 'tool') {
+      // 没有对应 assistant(tool_calls) 的孤儿 tool 消息丢弃
+      continue;
+    } else {
+      out.push(cleanModelMsg(m));
+    }
+  }
+  return out;
+}
+
 function buildMessages(c, session) {
   const out = [{ role: 'system', content: systemPrompt(c, session.agent) }];
   if (session.summary) { out.push({ role: 'system', content: SUMMARY_PREFIX + '\n' + session.summary }); }
   const start = Number(session.contextStart) > 0 ? Number(session.contextStart) : 0;
-  // clientMsgId 只用于服务端幂等去重，不能带进模型请求体（严格接口会报 400 unknown field）
-  const msgs = session.messages.slice(start).map(function (m) {
-    if (m && m.role === 'user' && m.clientMsgId !== undefined) {
-      const c2 = {};
-      for (const k of Object.keys(m)) { if (k !== 'clientMsgId') { c2[k] = m[k]; } }
-      return c2;
-    }
-    return m;
-  });
-  return out.concat(msgs);
+  return out.concat(sanitizeModelMessages(session.messages.slice(start)));
 }
 function transcript(messages, maxChars) {
   const out = [];
@@ -4724,36 +4760,49 @@ async function handleAgentApi(req, res, u, c, currentAgent) {
       let sess = s;
       let skipPush = false;
       let userText = text;
-      if (clientMsgId) {
-        // 同一条消息还在跑：等它结束，不重复执行
-        if (inflightMsg.get(sess.id) === clientMsgId) {
-          let waited = 0;
-          while (inflightMsg.get(sess.id) === clientMsgId && waited < 150000) {
-            await new Promise(function (r) { setTimeout(r, 500); });
-            waited += 500;
-          }
-          if (inflightMsg.get(sess.id) === clientMsgId) {
-            frame('error', { message: '这条消息仍在处理中，请稍候再试' });
-            try { res.end(); } catch (e) { /* ignore */ }
-            return;
-          }
-          sess = loadSession(sess.id) || sess;
-        }
+      const runToken = clientMsgId || ('__anon_' + Date.now() + '_' + Math.random().toString(36).slice(2));
+      const resumeSame = function () {
+        if (!clientMsgId) { return false; }
         const row = findClientMsg(sess, clientMsgId);
-        if (row) {
-          // 之前已经成功跑完：直接回放答案，不触发第二次执行
-          if (row.completed) {
-            replayDone(row.answer);
-            return;
-          }
-          // 之前到达过但失败了：截回这条用户消息（保留原文），复用重跑，不再追加重复 prompt
-          truncateSession(sess, row.index + 1);
-          skipPush = true;
-          userText = String(sess.messages[row.index].content || text);
+        if (!row) { return false; }
+        // 之前已经成功跑完：直接回放答案，不触发第二次执行
+        if (row.completed) {
+          replayDone(row.answer);
+          return true;
         }
+        // 之前到达过但失败了：截回这条用户消息（保留原文），复用重跑，不再追加重复 prompt
+        truncateSession(sess, row.index + 1);
+        skipPush = true;
+        userText = String(sess.messages[row.index].content || text);
+        return false;
+      };
+      if (inflightMsg.has(sess.id)) {
+        const sameRun = !!clientMsgId && inflightMsg.get(sess.id) === clientMsgId;
+        // 同一会话一次只跑一轮：同一条消息等待原请求；不同消息（客户端可能以为上一条失败）也等上一轮收尾，
+        // 否则两轮交错会把 assistant(tool_calls) 和 tool 结果拆开，下一轮请求被 Provider 判 400
+        let waited = 0;
+        while (inflightMsg.has(sess.id) && waited < 150000) {
+          await new Promise(function (r) { setTimeout(r, 500); });
+          waited += 500;
+        }
+        if (inflightMsg.has(sess.id)) {
+          frame('error', { message: sameRun ? '这条消息仍在处理中，请稍候再试' : '上一条消息仍在处理中，请稍候再试' });
+          try { res.end(); } catch (e) { /* ignore */ }
+          return;
+        }
+        sess = loadSession(sess.id) || sess;
+        if (resumeSame()) { return; }
+      } else if (resumeSame()) {
+        return;
+      }
+      // 等待期间可能有另一个请求抢先占位，再检查一次
+      if (inflightMsg.has(sess.id)) {
+        frame('error', { message: '上一条消息仍在处理中，请稍候再试' });
+        try { res.end(); } catch (e) { /* ignore */ }
+        return;
       }
       working.add(sess.agent);
-      if (clientMsgId) { inflightMsg.set(sess.id, clientMsgId); }
+      inflightMsg.set(sess.id, runToken);
       const steps = [];
       try {
         const answer = await runAgent(c, sess, userText, steps, function (name, detail) {
@@ -4768,7 +4817,7 @@ async function handleAgentApi(req, res, u, c, currentAgent) {
         saveSession(sess);
         frame('error', { message: String(e && e.message ? e.message : e) });
       }
-      if (clientMsgId && inflightMsg.get(sess.id) === clientMsgId) { inflightMsg.delete(sess.id); }
+      if (inflightMsg.get(sess.id) === runToken) { inflightMsg.delete(sess.id); }
       working.delete(sess.agent);
       try { res.end(); } catch (e) { /* ignore */ }
       return;
