@@ -2,6 +2,7 @@
 import common from '@ohos.app.ability.common';
 import { abilityAccessCtrl, Permissions, Want, wantAgent } from '@kit.AbilityKit';
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
+import { WantAgent } from '@ohos.app.ability.wantAgent';
 import hilog from '@ohos.hilog';
 import fs from '@ohos.file.fs';
 import { AsrService } from './AsrService';
@@ -552,7 +553,7 @@ class VoicePipeline {
       } catch (e) {
         // 文件还不存在
       }
-      const f = fs.openSync(file, fs.OpenMode.APPEND | fs.OpenMode.CREATE);
+      const f = fs.openSync(file, fs.OpenMode.APPEND | fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
       fs.writeSync(f.fd, `${ts} ${tag} ${detail}\n`);
       fs.closeSync(f);
     } catch (e) {
@@ -695,20 +696,44 @@ class VoicePipeline {
   }
 
   // 后台保活：听的时候 audioRecording，思考/播报的时候 audioPlayback。
+  // 连续语音/常驻期间一次申请 dual（录 + 播）任务：退到小窗后台后不再来回 stop/start 切换，
+  // 避免后台被系统拒绝重新起长时任务导致进程冻结、TTS 播完后再说话没反应。
   private async ensureBg(mode: string): Promise<void> {
-    if (this.bgMode === mode || !this.ctx) {
+    if (!this.ctx) {
+      return;
+    }
+    const dual: boolean = (mode === 'audioRecording' || mode === 'audioPlayback') &&
+      (this.isContinuous() || this.resident || this.cardMode);
+    const key: string = dual ? 'audioRecording+audioPlayback' : mode;
+    if (this.bgMode === key) {
       return;
     }
     await this.stopBg();
+    const want: Want = { bundleName: 'com.ronnie.jarvisphone', abilityName: 'EntryAbility' };
+    const info: wantAgent.WantAgentInfo = {
+      wants: [want],
+      actionType: wantAgent.OperationType.START_ABILITY,
+      requestCode: 10,
+      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+    };
+    let agent: WantAgent;
     try {
-      const want: Want = { bundleName: 'com.ronnie.jarvisphone', abilityName: 'EntryAbility' };
-      const info: wantAgent.WantAgentInfo = {
-        wants: [want],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 10,
-        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-      };
-      const agent = await wantAgent.getWantAgent(info);
+      agent = await wantAgent.getWantAgent(info);
+    } catch (e) {
+      this.log('bg.error', `wantAgent: ${(e as Error).message}`);
+      return;
+    }
+    if (dual) {
+      try {
+        await backgroundTaskManager.startBackgroundRunning(this.ctx, ['audioRecording', 'audioPlayback'], agent);
+        this.bgMode = key;
+        this.log('bg', 'audioRecording+audioPlayback 长时任务已启动');
+        return;
+      } catch (e) {
+        this.log('bg.error', `dual: ${(e as Error).message}`);
+      }
+    }
+    try {
       await backgroundTaskManager.startBackgroundRunning(this.ctx, [mode], agent);
       this.bgMode = mode;
       this.log('bg', `${mode} 长时任务已启动`);
@@ -2760,7 +2785,9 @@ class VoicePipeline {
     }
     this.suppressTtsIdle = true;
     try {
-      this.tts.stopAll();
+      // 打断时直接销毁 TTS 引擎（stop + shutdown），确保旧播报立即断掉，
+      // 不等当前句子自然播完；下一条新答案入队时会懒加载重建引擎
+      this.tts.abortPlayback();
     } finally {
       this.suppressTtsIdle = false;
     }

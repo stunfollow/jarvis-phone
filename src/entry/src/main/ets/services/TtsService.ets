@@ -20,6 +20,8 @@ export class TtsService {
   private idleCb: () => void = () => {};
   private background: boolean = false;
   private creating: boolean = false;
+  // 引擎代际：销毁/重建后旧引擎迟到的回调一律忽略
+  private engineGen: number = 0;
   // 试听时临时指定的音色（设置还没保存也能生效）
   private personOverride: number = 0;
   // 正在试听：播完要把临时音色复位并回收试听引擎
@@ -84,11 +86,14 @@ export class TtsService {
         online: 1
       });
     }
+    const myGen: number = this.engineGen;
     this.engine.setListener({
       onStart: (requestId: string, response: textToSpeech.StartResponse) => {
+        if (myGen !== this.engineGen) { return; }
         this.log('tts.start', `${requestId} ${response.audioType}/${response.sampleRate}`);
       },
       onComplete: (requestId: string, response: textToSpeech.CompleteResponse) => {
+        if (myGen !== this.engineGen) { return; }
         this.log('tts.complete', `${requestId} type=${response.type}`);
         // 只要引擎回调「本轮完成」就清忙态并继续队列：车机/蓝牙路由下 type 不一定是 1，
         // 卡在 busy 会让状态永远停在 speaking，后续语音不再被处理
@@ -97,12 +102,14 @@ export class TtsService {
         this.pump();
       },
       onStop: (requestId: string, response: textToSpeech.StopResponse) => {
+        if (myGen !== this.engineGen) { return; }
         this.log('tts.stop', `${requestId} type=${response.type}`);
         this.current = '';
         this.busy = false;
         this.pump();
       },
       onError: (requestId: string, errorCode: number, errorMessage: string) => {
+        if (myGen !== this.engineGen) { return; }
         this.log('tts.error', `${requestId} ${errorCode} ${errorMessage}`);
         this.current = '';
         this.busy = false;
@@ -291,6 +298,7 @@ export class TtsService {
 
   // 回收引擎（先 shutdown 再丢引用，避免占满系统的引擎实例额度）
   private dropEngine(): void {
+    this.engineGen++;
     const old = this.engine;
     this.engine = null;
     if (old) {
@@ -300,6 +308,24 @@ export class TtsService {
         // ignore
       }
     }
+  }
+
+  // 语音打断：立即停掉当前播报并销毁引擎，不等旧音频自然播完；
+  // 下一条新答案入队时会懒加载重建引擎。
+  abortPlayback(): void {
+    this.queue = [];
+    this.busy = false;
+    this.current = '';
+    this.recent = '';
+    if (this.engine) {
+      try {
+        this.engine.stop();
+      } catch (e) {
+        // ignore
+      }
+    }
+    this.dropEngine();
+    this.idleCb();
   }
 
   // 立即停止并清空队列（用户插话/退出时）

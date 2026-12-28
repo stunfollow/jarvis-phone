@@ -683,6 +683,22 @@ export class AsrService {
     return `音频设备 ${d.deviceType}（${name}）`;
   }
 
+  private pinInputDeviceBounded(): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      let done: boolean = false;
+      const finish = (tag: string): void => {
+        if (done) {
+          return;
+        }
+        done = true;
+        this.log('asr.pin', tag);
+        resolve();
+      };
+      setTimeout(() => { finish('timeout'); }, 800);
+      this.pinInputDevice().then(() => { finish('done'); }).catch((e: Error) => { finish('error ' + e.message); });
+    });
+  }
+
   // 强制选择采集设备：phone=内置麦克风，bluetooth=蓝牙耳机麦克风（没有就内置）。
   // 只有系统支持增强路由时生效，不支持时静默跳过。
   private async pinInputDevice(): Promise<void> {
@@ -920,7 +936,8 @@ export class AsrService {
     await this.ensureCapture();
     // 每轮开始识别前重新钉一次输入设备：车机 TTS 播报/音频路由切换后，
     // 系统可能把默认录音输入切到取不到声音的车机通道；手机麦档/非耳机自动档要拉回内置麦。
-    await this.pinInputDevice();
+    // 限时 800ms，音频服务在车机路由切换中偶发阻塞时不能卡死新一轮识别启动。
+    await this.pinInputDeviceBounded();
     this.running = true;
     this.ready = false;
     this.startedAt = Date.now();
